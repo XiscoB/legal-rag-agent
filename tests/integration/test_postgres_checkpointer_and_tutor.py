@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg
 import pytest
@@ -94,7 +95,8 @@ def test_postgres_checkpointer_persistence_and_fastapi_tutor_e2e(
         default_top_k=5,
     )
 
-    # First service instance runs Turn 1 on thread 'pg-thread-1'
+    # First service instance runs Turn 1 on a fresh thread
+    thread_id = f"pg-thread-{uuid4().hex[:8]}"
     cp1 = CheckpointerManager.create_postgres(test_settings.database_url)
     try:
         tutor1 = TutorAgentService(
@@ -106,7 +108,7 @@ def test_postgres_checkpointer_persistence_and_fastapi_tutor_e2e(
         )
         run1 = tutor1.ask(
             "¿Cuál es el plazo del recurso de alzada contra acto expreso?",
-            thread_id="pg-thread-1",
+            thread_id=thread_id,
             block="B3",
         )
         assert run1.abstained is False
@@ -115,7 +117,7 @@ def test_postgres_checkpointer_persistence_and_fastapi_tutor_e2e(
     finally:
         cp1.close()
 
-    # Second fresh instance (simulating server restart) resumes 'pg-thread-1' via PostgresSaver
+    # Second fresh instance (simulating server restart) resumes thread via PostgresSaver
     cp2 = CheckpointerManager.create_postgres(test_settings.database_url)
     try:
         tutor2 = TutorAgentService(
@@ -137,7 +139,7 @@ def test_postgres_checkpointer_persistence_and_fastapi_tutor_e2e(
 
         resp2 = client.post(
             "/api/v1/tutor/chat",
-            json={"message": "¿Y cuál es el plazo para resolverlo?", "thread_id": "pg-thread-1"},
+            json={"message": "¿Y cuál es el plazo para resolverlo?", "thread_id": thread_id},
         )
         assert resp2.status_code == 200
         data2 = resp2.json()
@@ -145,7 +147,7 @@ def test_postgres_checkpointer_persistence_and_fastapi_tutor_e2e(
         # Proves PostgresSaver reloaded Turn 1's messages and triggered multi-turn rewrite!
         assert "artículo 122" in data2["standalone_query"].lower()
 
-        hist = client.get("/api/v1/threads/pg-thread-1/history").json()
+        hist = client.get(f"/api/v1/threads/{thread_id}/history").json()
         assert len(hist) == 2
 
         fetched = client.get(f"/api/v1/runs/{data2['run_id']}").json()

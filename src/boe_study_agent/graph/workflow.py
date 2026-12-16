@@ -1,9 +1,10 @@
-"""Compiled stateful LangGraph study agent (`StateGraph`) and Legal Tutor service facade."""
+"""Compiled unified LangGraph StateGraph (Tutor + Exam/Supuesto Práctico + Weak-Spot Review)."""
 
 from __future__ import annotations
 
 import os
 import time
+from collections.abc import Sequence
 from typing import Any, Protocol
 from uuid import UUID, uuid4
 
@@ -11,17 +12,30 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.graph import END, START, StateGraph
 
 from boe_study_agent.config import Settings
+from boe_study_agent.db.exam_repository import ExamStore
 from boe_study_agent.db.runs_repository import RunsStore
+from boe_study_agent.exam.scoring import (
+    PARTE2_ELIGIBLE_BLOCKS,
+    allocate_block_quotas,
+    resolve_profile_weights,
+)
+from boe_study_agent.exam.validator import validate_generated_question
 from boe_study_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
     verify_and_enrich_citations,
 )
-from boe_study_agent.graph.prompts import build_rewrite_messages, build_tutor_messages
+from boe_study_agent.graph.prompts import (
+    build_case_scenario_messages,
+    build_exam_question_messages,
+    build_rewrite_messages,
+    build_tutor_messages,
+)
 from boe_study_agent.graph.state import StudyAgentState
 from boe_study_agent.models.base import ChatModelClient, ModelClientError
 from boe_study_agent.schemas import (
     AgentRunRecord,
+    ExamProfile,
     RetrievalResult,
     SourceType,
     TraceStep,
@@ -29,6 +43,7 @@ from boe_study_agent.schemas import (
 )
 
 _MAX_CITATION_RETRIES = 1
+_MAX_QUESTION_RETRIES = 1
 
 
 class RetrieverProtocol(Protocol):
@@ -45,6 +60,29 @@ class RetrieverProtocol(Protocol):
         include_historical: bool = False,
         rrf_k: int | None = None,
     ) -> list[RetrievalResult]: ...
+
+
+class CorpusSourceProtocol(Protocol):
+    """Subset of `LegalCorpusRepository` used by Exam & Review graph nodes."""
+
+    def get_available_block_codes(self) -> list[str]: ...
+
+    def sample_active_exam_chunks(
+        self,
+        *,
+        limit: int = 5,
+        block: str | None = None,
+        law_code: str | None = None,
+        exclude_chunk_ids: Sequence[int] = (),
+        include_alcance: bool = False,
+    ) -> list[dict[str, Any]]: ...
+
+    def get_active_chunks_for_articles(
+        self,
+        targets: Sequence[tuple[str, str]],
+    ) -> list[dict[str, Any]]: ...
+
+    def get_scope_notes_for_block(self, block: str, limit: int = 2) -> list[dict[str, Any]]: ...
 
 
 def configure_optional_langsmith(settings: Settings) -> bool:
@@ -84,8 +122,14 @@ def build_study_agent_graph(
     chat_client: ChatModelClient,
     settings: Settings,
     checkpointer: Any,
+    corpus_source: CorpusSourceProtocol | None = None,
+    exam_store: ExamStore | None = None,
 ) -> Any:
-    """Construct and compile the stateful LangGraph `StateGraph` for `boe-study-agent`."""
+    """Construct and compile the unified multi-mode LangGraph `StateGraph`."""
+
+    # ------------------------------------------------------------------
+    # Router Node
+    # ------------------------------------------------------------------
 
     def route_mode(state: StudyAgentState) -> dict[str, Any]:
         started = time.perf_counter()
@@ -101,12 +145,15 @@ def build_study_agent_graph(
             ),
         }
 
+    # ------------------------------------------------------------------
+    # Legal Tutor Branch (Spec 002)
+    # ------------------------------------------------------------------
+
     def rewrite_query(state: StudyAgentState) -> dict[str, Any]:
         started = time.perf_counter()
         user_query = state.get("user_query", "").strip()
         history = list(state.get("messages", []))
 
-        # Skip extra LLM latency on single-turn threads (no prior conversation context)
         if not history:
             return {
                 "standalone_query": user_query,
@@ -134,7 +181,6 @@ def build_study_agent_graph(
                 ),
             }
         except Exception as exc:
-            # Graceful fallback to original query if rewrite model fails
             return {
                 "standalone_query": user_query,
                 "trace_steps": _append_trace(
@@ -168,7 +214,6 @@ def build_study_agent_graph(
         )
         chunk_dicts = [r.model_dump() for r in results]
 
-        # Optionally fetch syllabus scope hints (`alcance.txt`) when filtering by a block
         scope_dicts: list[dict[str, Any]] = []
         if block and source_type != "syllabus_scope":
             scope_hits = retriever.search(
@@ -291,7 +336,6 @@ def build_study_agent_graph(
         started = time.perf_counter()
         retry_count = int(state.get("retry_count", 0))
 
-        # Respect explicit LLM abstention when retrieved law does not answer the question
         if state.get("llm_abstain_requested"):
             reason = (
                 state.get("llm_abstention_reason")
@@ -355,7 +399,6 @@ def build_study_agent_graph(
                 ),
             }
 
-        # Invalid or missing citations -> retry once, otherwise fail-closed to abstention
         next_retry = retry_count + 1
         will_retry = retry_count < _MAX_CITATION_RETRIES
         return {
@@ -404,8 +447,435 @@ def build_study_agent_graph(
             ),
         }
 
+    # ------------------------------------------------------------------
+    # Exam Simulator, Supuesto Práctico & Weak-Spot Review Branch (Spec 003)
+    # ------------------------------------------------------------------
+
+    def analyze_weak_spots(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        cfg = dict(state.get("exam_config") or {})
+        block = cfg.get("block")
+        law_code = cfg.get("law_code")
+        num_questions = int(cfg.get("num_questions") or 5)
+
+        if exam_store is None:
+            return {
+                "weak_spots": [],
+                "review_diagnosis": (
+                    "El almacenamiento de progreso no está habilitado en esta instancia."
+                ),
+                "trace_steps": _append_trace(
+                    state,
+                    node="analyze_weak_spots",
+                    started=started,
+                    status="abstained",
+                    summary="ExamStore unavailable.",
+                ),
+            }
+
+        weak = exam_store.list_weak_spots(
+            block=block,
+            law_code=law_code,
+            limit=max(num_questions, 10),
+            max_accuracy_pct=85.0,
+        )
+        if not weak:
+            diagnosis = (
+                "Todavía no tienes puntos débiles registrados"
+                + (f" en el bloque {block}" if block else "")
+                + ". Completa primero una sesión de Práctica o un Simulacro para identificar "
+                "los artículos que necesitas reforzar."
+            )
+            return {
+                "weak_spots": [],
+                "review_diagnosis": diagnosis,
+                "final_answer": diagnosis,
+                "trace_steps": _append_trace(
+                    state,
+                    node="analyze_weak_spots",
+                    started=started,
+                    status="ok",
+                    summary="No weak articles recorded yet.",
+                    metadata={"weak_count": 0},
+                ),
+            }
+
+        selected_weak = weak[:num_questions]
+        bullets = [
+            f"{w.citation_label} ({w.correct_count}/{w.attempts} aciertos, {w.accuracy_pct:.0f}%)"
+            for w in selected_weak
+        ]
+        diagnosis = (
+            f"Sesión de repaso dirigida a tus {len(selected_weak)} artículos más flojos: "
+            + "; ".join(bullets)
+            + "."
+        )
+        return {
+            "weak_spots": [w.model_dump() for w in selected_weak],
+            "review_diagnosis": diagnosis,
+            "trace_steps": _append_trace(
+                state,
+                node="analyze_weak_spots",
+                started=started,
+                summary=f"Identified {len(selected_weak)} weak articles for targeted review.",
+                metadata={"weak_citations": [w.citation_label for w in selected_weak]},
+            ),
+        }
+
+    def select_exam_sources(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        cfg = dict(state.get("exam_config") or {})
+        mode = state.get("mode", "exam")
+        session_type = str(cfg.get("session_type") or "practice")
+        num_questions = int(cfg.get("num_questions") or 5)
+        block = cfg.get("block")
+        law_code = cfg.get("law_code")
+        topic = (cfg.get("topic") or "").strip()
+        profile: ExamProfile = cfg.get("exam_profile") or (
+            "age_c1_parte2" if session_type == "supuesto_practico" else "age_c1_parte1"
+        )
+        custom_weights = cfg.get("custom_weights")
+
+        sources: list[dict[str, Any]] = []
+        scope_notes: list[dict[str, Any]] = []
+        effective_weights: dict[str, float] = {}
+
+        if corpus_source is None:
+            return {
+                "exam_source_chunks": [],
+                "effective_block_weights": {},
+                "trace_steps": _append_trace(
+                    state,
+                    node="select_exam_sources",
+                    started=started,
+                    status="error",
+                    summary="Corpus source repository not configured.",
+                ),
+            }
+
+        # 1. Weak-Spot Review mode resolves exact weak (law_code, article_key) on vigente=TRUE
+        if mode == "review":
+            weak_list = state.get("weak_spots", [])
+            targets = [(str(w["law_code"]), str(w["article_key"])) for w in weak_list]
+            sources = corpus_source.get_active_chunks_for_articles(targets)
+        # 2. Topic-guided exam uses HybridRetriever
+        elif topic:
+            hits = retriever.search(
+                topic,
+                top_k=max(num_questions * 3, 12),
+                block=block,
+                law_code=law_code,
+                include_historical=False,
+            )
+            seen: set[int] = set()
+            for h in hits:
+                if h.unit_type == "preambulo":
+                    continue
+                if session_type == "supuesto_practico" and not any(
+                    b in PARTE2_ELIGIBLE_BLOCKS for b in h.blocks
+                ):
+                    continue
+                if h.chunk_id not in seen:
+                    seen.add(h.chunk_id)
+                    sources.append(h.model_dump())
+        # 3. Single block or specific law filter
+        elif block or law_code:
+            if session_type == "supuesto_practico" and block and block.upper() not in (
+                PARTE2_ELIGIBLE_BLOCKS
+            ):
+                sources = []
+            else:
+                sources = corpus_source.sample_active_exam_chunks(
+                    limit=num_questions + 4,
+                    block=block,
+                    law_code=law_code,
+                    include_alcance=(bool(block) and block.upper() == "B6"),
+                )
+                if block:
+                    effective_weights = {block.upper(): 1.0}
+                    scope_notes = corpus_source.get_scope_notes_for_block(block, limit=1)
+        # 4. General Weighted Simulacro or Supuesto Práctico across official INAP block weights
+        else:
+            available_blocks = corpus_source.get_available_block_codes()
+            effective_weights = resolve_profile_weights(
+                profile,
+                available_blocks,
+                custom_weights=custom_weights,
+            )
+            quotas = allocate_block_quotas(num_questions, effective_weights)
+            chosen_ids: list[int] = []
+            for blk, quota in quotas.items():
+                blk_chunks = corpus_source.sample_active_exam_chunks(
+                    limit=quota + 1,
+                    block=blk,
+                    exclude_chunk_ids=chosen_ids,
+                    include_alcance=(blk == "B6"),
+                )
+                for ch in blk_chunks[:quota]:
+                    cid = int(ch["chunk_id"])
+                    if cid not in chosen_ids:
+                        chosen_ids.append(cid)
+                        sources.append(ch)
+            # Backfill if a block had fewer unique articles than its quota
+            if len(sources) < num_questions and effective_weights:
+                for blk in effective_weights:
+                    if len(sources) >= num_questions:
+                        break
+                    extra = corpus_source.sample_active_exam_chunks(
+                        limit=num_questions - len(sources),
+                        block=blk,
+                        exclude_chunk_ids=chosen_ids,
+                        include_alcance=(blk == "B6"),
+                    )
+                    for ch in extra:
+                        cid = int(ch["chunk_id"])
+                        if cid not in chosen_ids:
+                            chosen_ids.append(cid)
+                            sources.append(ch)
+
+        return {
+            "exam_source_chunks": sources,
+            "scope_notes": scope_notes,
+            "effective_block_weights": effective_weights,
+            "exam_cursor": 0,
+            "question_retry_count": 0,
+            "question_correction_feedback": None,
+            "verified_exam_questions": [],
+            "trace_steps": _append_trace(
+                state,
+                node="select_exam_sources",
+                started=started,
+                status="ok" if sources else "abstained",
+                summary=(
+                    f"Selected {len(sources)} active BOE chunks "
+                    f"(profile='{profile}', weights={effective_weights})."
+                ),
+                metadata={
+                    "source_count": len(sources),
+                    "profile": profile,
+                    "effective_weights": effective_weights,
+                },
+            ),
+        }
+
+    def generate_case_scenario(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        cfg = dict(state.get("exam_config") or {})
+        num_questions = int(cfg.get("num_questions") or 5)
+        difficulty = str(cfg.get("difficulty") or "medio")
+        sources = state.get("exam_source_chunks", [])[:num_questions]
+
+        try:
+            messages = build_case_scenario_messages(
+                source_chunks=sources,
+                difficulty=difficulty,
+            )
+            parsed = chat_client.generate_json(messages)
+            scenario = str(parsed.get("case_scenario") or "").strip()
+            if not scenario:
+                raise ModelClientError("Empty case_scenario returned by model.")
+            return {
+                "case_scenario": scenario,
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_case_scenario",
+                    started=started,
+                    summary=f"Generated ministerial Supuesto Práctico ({len(scenario)} chars).",
+                    metadata={"chars": len(scenario), "linked_articles": len(sources)},
+                ),
+            }
+        except Exception as exc:
+            fallback = (
+                "En una Subdirección General de un Ministerio estatal se tramitan "
+                "simultáneamente varios expedientes administrativos, de contratación, "
+                "personal y gestión presupuestaria sujetos a la normativa vigente del BOE."
+            )
+            return {
+                "case_scenario": fallback,
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_case_scenario",
+                    started=started,
+                    status="error",
+                    summary=f"Case scenario fallback used ({exc}).",
+                ),
+            }
+
+    def generate_exam_question(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        sources = state.get("exam_source_chunks", [])
+        cursor = int(state.get("exam_cursor", 0))
+        q_retry = int(state.get("question_retry_count", 0))
+        cfg = dict(state.get("exam_config") or {})
+        difficulty = str(cfg.get("difficulty") or "medio")
+
+        if cursor >= len(sources):
+            return {
+                "current_question_draft": None,
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_exam_question",
+                    started=started,
+                    summary="No more source chunks available.",
+                ),
+            }
+
+        source_chunk = sources[cursor]
+        messages = build_exam_question_messages(
+            source_chunk=source_chunk,
+            difficulty=difficulty,
+            case_scenario=state.get("case_scenario"),
+            scope_notes=state.get("scope_notes", []),
+            correction_feedback=state.get("question_correction_feedback"),
+        )
+        try:
+            draft = chat_client.generate_json(messages)
+            return {
+                "current_question_draft": draft,
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_exam_question",
+                    started=started,
+                    status="retry" if q_retry > 0 else "ok",
+                    summary=(
+                        f"Generated MCQ draft for {source_chunk.get('citation_label')} "
+                        f"(attempt {q_retry + 1})."
+                    ),
+                    metadata={
+                        "chunk_id": source_chunk.get("chunk_id"),
+                        "attempt": q_retry + 1,
+                    },
+                ),
+            }
+        except Exception as exc:
+            return {
+                "current_question_draft": None,
+                "question_correction_feedback": f"Error de formato JSON: {exc}",
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_exam_question",
+                    started=started,
+                    status="error",
+                    summary=f"MCQ generation error for {source_chunk.get('citation_label')}: {exc}",
+                ),
+            }
+
+    def verify_exam_question(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        sources = state.get("exam_source_chunks", [])
+        cursor = int(state.get("exam_cursor", 0))
+        q_retry = int(state.get("question_retry_count", 0))
+        verified_list = list(state.get("verified_exam_questions", []))
+        cfg = dict(state.get("exam_config") or {})
+        difficulty = str(cfg.get("difficulty") or "medio")
+
+        if cursor >= len(sources):
+            return {
+                "trace_steps": _append_trace(
+                    state,
+                    node="verify_exam_question",
+                    started=started,
+                    summary="Cursor reached end of sources.",
+                )
+            }
+
+        source_chunk = sources[cursor]
+        expected_cid = int(source_chunk["chunk_id"])
+        raw_draft = state.get("current_question_draft")
+
+        is_valid, validated, reason = validate_generated_question(
+            raw_draft or {},
+            expected_chunk_id=expected_cid,
+        )
+
+        if is_valid and validated is not None:
+            verified_list.append(
+                {
+                    "chunk_id": expected_cid,
+                    "law_code": str(source_chunk["law_code"]),
+                    "law_title": str(source_chunk["law_title"]),
+                    "article_number": source_chunk.get("article_number"),
+                    "citation_label": str(source_chunk["citation_label"]),
+                    "hierarchy_path": str(source_chunk["hierarchy_path"]),
+                    "page_start": int(source_chunk.get("page_start") or 1),
+                    "page_end": int(source_chunk.get("page_end") or 1),
+                    "blocks": list(source_chunk.get("blocks") or []),
+                    "difficulty": difficulty,
+                    "stem": validated.stem,
+                    "options": validated.options,
+                    "correct_option": validated.correct_option,
+                    "explanation": validated.explanation,
+                    "option_explanations": validated.option_explanations,
+                }
+            )
+            return {
+                "verified_exam_questions": verified_list,
+                "exam_cursor": cursor + 1,
+                "question_retry_count": 0,
+                "question_correction_feedback": None,
+                "current_question_draft": None,
+                "trace_steps": _append_trace(
+                    state,
+                    node="verify_exam_question",
+                    started=started,
+                    status="ok",
+                    summary=(
+                        f"Verified question #{len(verified_list)} "
+                        f"({source_chunk['citation_label']})."
+                    ),
+                ),
+            }
+
+        # Retry current chunk once; if still invalid, skip cleanly to next source chunk
+        if q_retry < _MAX_QUESTION_RETRIES:
+            return {
+                "question_retry_count": q_retry + 1,
+                "question_correction_feedback": reason,
+                "current_question_draft": None,
+                "trace_steps": _append_trace(
+                    state,
+                    node="verify_exam_question",
+                    started=started,
+                    status="retry",
+                    summary=f"Retrying question for {source_chunk['citation_label']}: {reason}",
+                ),
+            }
+
+        return {
+            "exam_cursor": cursor + 1,
+            "question_retry_count": 0,
+            "question_correction_feedback": None,
+            "current_question_draft": None,
+            "trace_steps": _append_trace(
+                state,
+                node="verify_exam_question",
+                started=started,
+                status="error",
+                summary=f"Skipped chunk {expected_cid} after failed retry: {reason}",
+            ),
+        }
+
     def finalize_turn(state: StudyAgentState) -> dict[str, Any]:
         started = time.perf_counter()
+        mode = state.get("mode", "tutor")
+
+        if mode in {"exam", "review"}:
+            q_count = len(state.get("verified_exam_questions", []))
+            summary_msg = (
+                state.get("review_diagnosis")
+                or f"Generadas {q_count} preguntas tipo test AGE C1 verificadas."
+            )
+            return {
+                "final_answer": summary_msg,
+                "trace_steps": _append_trace(
+                    state,
+                    node="finalize_turn",
+                    started=started,
+                    status="ok",
+                    summary=f"Mode '{mode}' finalized ({q_count} verified questions).",
+                ),
+            }
+
         user_query = state.get("user_query", "")
         final_answer = state.get("final_answer") or state.get("draft_answer", "")
         abstained = bool(state.get("abstained", False))
@@ -426,12 +896,41 @@ def build_study_agent_graph(
             ),
         }
 
-    # Conditional routing functions
+    # ------------------------------------------------------------------
+    # Conditional Routing Functions
+    # ------------------------------------------------------------------
+
     def _route_after_mode(state: StudyAgentState) -> str:
         mode = state.get("mode", "tutor")
         if mode == "tutor":
             return "rewrite_query"
+        if mode == "exam":
+            return "select_exam_sources"
+        if mode == "review":
+            return "analyze_weak_spots"
         return "abstain"
+
+    def _route_after_weak_spots(state: StudyAgentState) -> str:
+        return "select_exam_sources" if state.get("weak_spots") else "finalize_turn"
+
+    def _route_after_exam_sources(state: StudyAgentState) -> str:
+        if not state.get("exam_source_chunks"):
+            return "finalize_turn"
+        cfg = dict(state.get("exam_config") or {})
+        if cfg.get("session_type") == "supuesto_practico":
+            return "generate_case_scenario"
+        return "generate_exam_question"
+
+    def _route_after_verify_question(state: StudyAgentState) -> str:
+        cfg = dict(state.get("exam_config") or {})
+        target_n = int(cfg.get("num_questions") or 5)
+        verified_n = len(state.get("verified_exam_questions", []))
+        cursor = int(state.get("exam_cursor", 0))
+        sources_n = len(state.get("exam_source_chunks", []))
+
+        if verified_n >= target_n or cursor >= sources_n:
+            return "finalize_turn"
+        return "generate_exam_question"
 
     def _route_after_evidence(state: StudyAgentState) -> str:
         return "generate_tutor_answer" if state.get("evidence_sufficient") else "abstain"
@@ -445,6 +944,10 @@ def build_study_agent_graph(
             return "generate_tutor_answer"
         return "abstain"
 
+    # ------------------------------------------------------------------
+    # Graph Assembly
+    # ------------------------------------------------------------------
+
     builder = StateGraph(StudyAgentState)
     builder.add_node("route_mode", route_mode)
     builder.add_node("rewrite_query", rewrite_query)
@@ -453,14 +956,26 @@ def build_study_agent_graph(
     builder.add_node("generate_tutor_answer", generate_tutor_answer)
     builder.add_node("verify_citations", verify_citations)
     builder.add_node("abstain", abstain)
+    builder.add_node("analyze_weak_spots", analyze_weak_spots)
+    builder.add_node("select_exam_sources", select_exam_sources)
+    builder.add_node("generate_case_scenario", generate_case_scenario)
+    builder.add_node("generate_exam_question", generate_exam_question)
+    builder.add_node("verify_exam_question", verify_exam_question)
     builder.add_node("finalize_turn", finalize_turn)
 
     builder.add_edge(START, "route_mode")
     builder.add_conditional_edges(
         "route_mode",
         _route_after_mode,
-        {"rewrite_query": "rewrite_query", "abstain": "abstain"},
+        {
+            "rewrite_query": "rewrite_query",
+            "select_exam_sources": "select_exam_sources",
+            "analyze_weak_spots": "analyze_weak_spots",
+            "abstain": "abstain",
+        },
     )
+
+    # Tutor edges
     builder.add_edge("rewrite_query", "retrieve_legal_context")
     builder.add_edge("retrieve_legal_context", "assess_evidence")
     builder.add_conditional_edges(
@@ -479,13 +994,39 @@ def build_study_agent_graph(
         },
     )
     builder.add_edge("abstain", "finalize_turn")
-    builder.add_edge("finalize_turn", END)
 
+    # Exam / Supuesto Práctico / Weak-Spot Review edges
+    builder.add_conditional_edges(
+        "analyze_weak_spots",
+        _route_after_weak_spots,
+        {"select_exam_sources": "select_exam_sources", "finalize_turn": "finalize_turn"},
+    )
+    builder.add_conditional_edges(
+        "select_exam_sources",
+        _route_after_exam_sources,
+        {
+            "generate_case_scenario": "generate_case_scenario",
+            "generate_exam_question": "generate_exam_question",
+            "finalize_turn": "finalize_turn",
+        },
+    )
+    builder.add_edge("generate_case_scenario", "generate_exam_question")
+    builder.add_edge("generate_exam_question", "verify_exam_question")
+    builder.add_conditional_edges(
+        "verify_exam_question",
+        _route_after_verify_question,
+        {
+            "generate_exam_question": "generate_exam_question",
+            "finalize_turn": "finalize_turn",
+        },
+    )
+
+    builder.add_edge("finalize_turn", END)
     return builder.compile(checkpointer=checkpointer)
 
 
 class TutorAgentService:
-    """High-level service invoking the compiled LangGraph workflow and persisting local traces."""
+    """High-level service invoking the unified LangGraph workflow and persisting local traces."""
 
     def __init__(
         self,
@@ -495,6 +1036,8 @@ class TutorAgentService:
         runs_store: RunsStore,
         settings: Settings,
         checkpointer: Any,
+        corpus_source: CorpusSourceProtocol | None = None,
+        exam_store: ExamStore | None = None,
     ) -> None:
         self._settings = settings
         self._chat_client = chat_client
@@ -505,10 +1048,20 @@ class TutorAgentService:
             chat_client=chat_client,
             settings=settings,
             checkpointer=checkpointer,
+            corpus_source=corpus_source,
+            exam_store=exam_store,
         )
 
+    @property
+    def compiled_graph(self) -> Any:
+        return self._graph
+
+    @property
+    def model_name(self) -> str:
+        return self._chat_client.model_name
+
     def get_mermaid(self) -> str:
-        """Return the live Mermaid topology string of the compiled LangGraph graph."""
+        """Return the live Mermaid topology string of the unified LangGraph graph."""
         return str(self._graph.get_graph().draw_mermaid())
 
     def ask(

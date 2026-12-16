@@ -6,9 +6,11 @@ from dataclasses import dataclass
 from typing import Any
 
 from boe_study_agent.config import Settings, get_settings
+from boe_study_agent.db.exam_repository import ExamRepository, ExamStore
 from boe_study_agent.db.repository import LegalCorpusRepository
 from boe_study_agent.db.runs_repository import AgentRunsRepository, RunsStore
 from boe_study_agent.db.schema import ensure_schema
+from boe_study_agent.exam.service import ExamStudyService
 from boe_study_agent.graph.checkpointer import CheckpointerManager
 from boe_study_agent.graph.workflow import TutorAgentService
 from boe_study_agent.ingestion.parsers.factory import create_parser
@@ -27,6 +29,8 @@ class AppContainer:
     checkpointer_manager: CheckpointerManager
     ingestion_service: IngestionService
     tutor_service: TutorAgentService
+    exam_store: ExamStore | None = None
+    exam_service: ExamStudyService | None = None
     database_ok: bool = True
 
     def close(self) -> None:
@@ -40,6 +44,7 @@ def build_default_container(settings: Settings | None = None) -> AppContainer:
 
     corpus_repo = LegalCorpusRepository(cfg.database_url)
     runs_store = AgentRunsRepository(cfg.database_url)
+    exam_store = ExamRepository(cfg.database_url)
     checkpointer_manager = CheckpointerManager.create_postgres(cfg.database_url)
 
     parser = create_parser(cfg.pdf_parser_backend)
@@ -64,6 +69,14 @@ def build_default_container(settings: Settings | None = None) -> AppContainer:
         runs_store=runs_store,
         settings=cfg,
         checkpointer=checkpointer_manager.saver,
+        corpus_source=corpus_repo,
+        exam_store=exam_store,
+    )
+    exam_service = ExamStudyService(
+        tutor_service=tutor_service,
+        exam_store=exam_store,
+        runs_store=runs_store,
+        settings=cfg,
     )
 
     return AppContainer(
@@ -73,5 +86,7 @@ def build_default_container(settings: Settings | None = None) -> AppContainer:
         checkpointer_manager=checkpointer_manager,
         ingestion_service=ingestion_service,
         tutor_service=tutor_service,
+        exam_store=exam_store,
+        exam_service=exam_service,
         database_ok=True,
     )

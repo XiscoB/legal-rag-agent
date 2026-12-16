@@ -167,6 +167,103 @@ def build_schema_sql(embedding_dimensions: int = 1024) -> list[str]:
         CREATE INDEX IF NOT EXISTS idx_agent_runs_mode_abstained
             ON agent_runs (mode, abstained, created_at DESC);
         """,
+        """
+        CREATE TABLE IF NOT EXISTS exam_sessions (
+            id UUID PRIMARY KEY,
+            session_type TEXT NOT NULL CHECK (
+                session_type IN ('practice', 'simulacro', 'supuesto_practico', 'weak_review')
+            ),
+            status TEXT NOT NULL CHECK (status IN ('in_progress', 'completed')),
+            exam_profile TEXT NOT NULL DEFAULT 'age_c1_parte1',
+            block_weights_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            case_scenario TEXT NULL,
+            block TEXT NULL,
+            law_code TEXT NULL,
+            topic TEXT NULL,
+            difficulty TEXT NOT NULL CHECK (difficulty IN ('facil', 'medio', 'dificil')),
+            penalty_per_wrong DOUBLE PRECISION NOT NULL DEFAULT 0.3333,
+            total_questions INTEGER NOT NULL CHECK (total_questions >= 1),
+            answered_count INTEGER NOT NULL DEFAULT 0,
+            correct_count INTEGER NOT NULL DEFAULT 0,
+            wrong_count INTEGER NOT NULL DEFAULT 0,
+            blank_count INTEGER NOT NULL DEFAULT 0,
+            raw_score DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            score_over_10 DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            score_over_50 DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            passed_cutoff_25 BOOLEAN NOT NULL DEFAULT FALSE,
+            review_summary TEXT NULL,
+            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            completed_at TIMESTAMPTZ NULL
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_exam_sessions_started_at
+            ON exam_sessions (started_at DESC);
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS exam_questions (
+            id UUID PRIMARY KEY,
+            session_id UUID NOT NULL REFERENCES exam_sessions(id) ON DELETE CASCADE,
+            question_index INTEGER NOT NULL CHECK (question_index >= 0),
+            chunk_id BIGINT NULL REFERENCES legal_chunks(id) ON DELETE SET NULL,
+            law_code TEXT NOT NULL,
+            law_title TEXT NOT NULL,
+            article_number TEXT NULL,
+            citation_label TEXT NOT NULL,
+            hierarchy_path TEXT NOT NULL,
+            page_start INTEGER NOT NULL,
+            page_end INTEGER NOT NULL,
+            blocks TEXT[] NOT NULL DEFAULT '{}'::text[],
+            difficulty TEXT NOT NULL,
+            stem TEXT NOT NULL,
+            options_json JSONB NOT NULL,
+            correct_option CHAR(1) NOT NULL CHECK (correct_option IN ('A', 'B', 'C', 'D')),
+            explanation TEXT NOT NULL,
+            option_explanations_json JSONB NOT NULL,
+            selected_option CHAR(1) NULL CHECK (
+                selected_option IS NULL OR selected_option IN ('A', 'B', 'C', 'D')
+            ),
+            is_blank BOOLEAN NOT NULL DEFAULT FALSE,
+            is_correct BOOLEAN NULL,
+            answered_at TIMESTAMPTZ NULL,
+            UNIQUE (session_id, question_index)
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_exam_questions_session
+            ON exam_questions (session_id, question_index);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_exam_questions_law_article
+            ON exam_questions (law_code, article_number);
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS article_mastery (
+            law_code TEXT NOT NULL,
+            article_key TEXT NOT NULL,
+            law_title TEXT NOT NULL,
+            citation_label TEXT NOT NULL,
+            hierarchy_path TEXT NOT NULL DEFAULT '',
+            blocks TEXT[] NOT NULL DEFAULT '{}'::text[],
+            attempts INTEGER NOT NULL DEFAULT 0,
+            correct_count INTEGER NOT NULL DEFAULT 0,
+            wrong_count INTEGER NOT NULL DEFAULT 0,
+            blank_count INTEGER NOT NULL DEFAULT 0,
+            accuracy_pct DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            mastery_score DOUBLE PRECISION NOT NULL DEFAULT 50.0,
+            last_was_correct BOOLEAN NULL,
+            last_answered_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (law_code, article_key)
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_article_mastery_weakest
+            ON article_mastery (mastery_score ASC, wrong_count DESC, last_answered_at ASC);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_article_mastery_blocks_gin
+            ON article_mastery USING GIN (blocks);
+        """,
     ]
 
 
@@ -174,6 +271,9 @@ def drop_schema(database_url: str) -> None:
     """Drop application tables (intended strictly for test/dev resets)."""
     with psycopg.connect(database_url, autocommit=False) as conn:
         with conn.cursor() as cur:
+            cur.execute("DROP TABLE IF EXISTS exam_questions CASCADE;")
+            cur.execute("DROP TABLE IF EXISTS exam_sessions CASCADE;")
+            cur.execute("DROP TABLE IF EXISTS article_mastery CASCADE;")
             cur.execute("DROP TABLE IF EXISTS agent_runs CASCADE;")
             cur.execute("DROP TABLE IF EXISTS legal_chunks CASCADE;")
             cur.execute("DROP TABLE IF EXISTS legal_documents CASCADE;")

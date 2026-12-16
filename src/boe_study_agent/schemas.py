@@ -211,3 +211,191 @@ class AgentRunRecord(BaseModel):
     model_name: str = ""
     total_latency_ms: float = 0.0
     created_at: datetime | None = None
+
+
+ExamSessionType = Literal["practice", "simulacro", "supuesto_practico", "weak_review"]
+ExamSessionStatus = Literal["in_progress", "completed"]
+ExamDifficulty = Literal["facil", "medio", "dificil"]
+ExamProfile = Literal["age_c1_parte1", "age_c1_parte2", "uniform", "custom"]
+OptionLetter = Literal["A", "B", "C", "D"]
+
+
+class ExamQuestionRecord(BaseModel):
+    """Full internal grounded 4-option exam question persisted in `exam_questions`."""
+
+    id: UUID
+    session_id: UUID
+    question_index: int = Field(ge=0)
+    chunk_id: int | None = None
+    law_code: str
+    law_title: str
+    article_number: str | None = None
+    citation_label: str
+    hierarchy_path: str
+    page_start: int = 1
+    page_end: int = 1
+    blocks: list[str] = Field(default_factory=list)
+    difficulty: ExamDifficulty = "medio"
+    stem: str
+    options: dict[str, str]
+    correct_option: OptionLetter
+    explanation: str
+    option_explanations: dict[str, str]
+    selected_option: OptionLetter | None = None
+    is_blank: bool = False
+    is_correct: bool | None = None
+    answered_at: datetime | None = None
+
+
+class ExamQuestionView(BaseModel):
+    """Public API view of an exam question — hides answer keys while unanswered."""
+
+    id: UUID
+    question_index: int
+    chunk_id: int | None = None
+    law_code: str
+    law_title: str
+    article_number: str | None = None
+    citation_label: str
+    hierarchy_path: str
+    page_start: int = 1
+    page_end: int = 1
+    blocks: list[str] = Field(default_factory=list)
+    difficulty: ExamDifficulty = "medio"
+    stem: str
+    options: dict[str, str]
+    selected_option: OptionLetter | None = None
+    is_blank: bool = False
+    is_correct: bool | None = None
+    correct_option: OptionLetter | None = None
+    explanation: str | None = None
+    option_explanations: dict[str, str] | None = None
+    answered_at: datetime | None = None
+
+    @classmethod
+    def from_record(
+        cls,
+        record: ExamQuestionRecord,
+        *,
+        reveal_solution: bool,
+    ) -> ExamQuestionView:
+        show = reveal_solution or (record.answered_at is not None)
+        return cls(
+            id=record.id,
+            question_index=record.question_index,
+            chunk_id=record.chunk_id,
+            law_code=record.law_code,
+            law_title=record.law_title,
+            article_number=record.article_number,
+            citation_label=record.citation_label,
+            hierarchy_path=record.hierarchy_path,
+            page_start=record.page_start,
+            page_end=record.page_end,
+            blocks=list(record.blocks),
+            difficulty=record.difficulty,
+            stem=record.stem,
+            options=dict(record.options),
+            selected_option=record.selected_option,
+            is_blank=record.is_blank,
+            is_correct=record.is_correct if show else None,
+            correct_option=record.correct_option if show else None,
+            explanation=record.explanation if show else None,
+            option_explanations=dict(record.option_explanations) if show else None,
+            answered_at=record.answered_at,
+        )
+
+
+class ExamSessionSummary(BaseModel):
+    """Summary metadata and INAP scoring metrics for an exam session."""
+
+    id: UUID
+    session_type: ExamSessionType
+    status: ExamSessionStatus
+    exam_profile: ExamProfile = "age_c1_parte1"
+    block_weights: dict[str, float] = Field(default_factory=dict)
+    case_scenario: str | None = None
+    block: str | None = None
+    law_code: str | None = None
+    topic: str | None = None
+    difficulty: ExamDifficulty = "medio"
+    penalty_per_wrong: float = 0.3333
+    total_questions: int
+    answered_count: int = 0
+    correct_count: int = 0
+    wrong_count: int = 0
+    blank_count: int = 0
+    raw_score: float = 0.0
+    score_over_10: float = 0.0
+    score_over_50: float = 0.0
+    passed_cutoff_25: bool = False
+    review_summary: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class ExamSessionDetail(ExamSessionSummary):
+    """Exam session including its spoiler-safe list of questions and optional LangGraph trace."""
+
+    questions: list[ExamQuestionView] = Field(default_factory=list)
+    trace: list[TraceStep] = Field(default_factory=list)
+
+
+class ArticleMasteryRecord(BaseModel):
+    """Persistent per-(law_code, article_key) study accuracy and weakness score."""
+
+    law_code: str
+    article_key: str
+    law_title: str
+    citation_label: str
+    hierarchy_path: str = ""
+    blocks: list[str] = Field(default_factory=list)
+    attempts: int = 0
+    correct_count: int = 0
+    wrong_count: int = 0
+    blank_count: int = 0
+    accuracy_pct: float = 0.0
+    mastery_score: float = 50.0
+    last_was_correct: bool | None = None
+    last_answered_at: datetime | None = None
+
+
+class LawProgressBreakdown(BaseModel):
+    """Per-law accuracy breakdown for exam submissions and progress dashboards."""
+
+    law_code: str
+    law_title: str
+    attempts: int = 0
+    correct_count: int = 0
+    wrong_count: int = 0
+    blank_count: int = 0
+    accuracy_pct: float = 0.0
+
+
+class BlockProgressBreakdown(BaseModel):
+    """Per-block accuracy breakdown paired with official INAP AGE C1 Part 1 weight."""
+
+    block: str
+    official_weight: float = 0.0
+    attempts: int = 0
+    correct_count: int = 0
+    wrong_count: int = 0
+    blank_count: int = 0
+    accuracy_pct: float = 0.0
+
+
+class StudyProgressSummary(BaseModel):
+    """Aggregate student progress analytics including weighted AGE C1 readiness index."""
+
+    total_sessions: int = 0
+    completed_sessions: int = 0
+    total_answered: int = 0
+    total_correct: int = 0
+    total_wrong: int = 0
+    total_blank: int = 0
+    overall_accuracy_pct: float = 0.0
+    weighted_readiness_pct: float = 0.0
+    average_score_over_10: float = 0.0
+    average_score_over_50: float = 0.0
+    by_law: list[LawProgressBreakdown] = Field(default_factory=list)
+    by_block: list[BlockProgressBreakdown] = Field(default_factory=list)
+    weak_spots: list[ArticleMasteryRecord] = Field(default_factory=list)

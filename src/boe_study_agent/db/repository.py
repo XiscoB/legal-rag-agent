@@ -251,6 +251,154 @@ class LegalCorpusRepository:
             return [self._row_to_document(r) for r in cur.fetchall()]
 
     # ------------------------------------------------------------------
+    # Active Legal Chunk Sampling for Exam Simulator & Weak-Spot Review
+    # ------------------------------------------------------------------
+
+    def get_available_block_codes(self) -> list[str]:
+        """Return sorted AGE C1 block codes (`B1`..`B6`) present in active documents."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT DISTINCT blk
+                FROM legal_documents, unnest(blocks) AS blk
+                WHERE vigente = TRUE AND blk ~ '^B[0-9]+$'
+                ORDER BY blk;
+                """
+            )
+            return [str(r["blk"]) for r in cur.fetchall()]
+
+    def sample_active_exam_chunks(
+        self,
+        *,
+        limit: int = 5,
+        block: str | None = None,
+        law_code: str | None = None,
+        exclude_chunk_ids: Sequence[int] = (),
+        include_alcance: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Sample distinct active (`vigente = TRUE`) legal chunks suitable for AGE C1 questions."""
+        clauses = ["d.vigente = TRUE"]
+        params: list[Any] = []
+
+        if include_alcance:
+            clauses.append("c.unit_type IN ('articulo', 'disposicion', 'alcance', 'seccion')")
+        else:
+            clauses.append("c.unit_type IN ('articulo', 'disposicion')")
+
+        if block and block.strip():
+            clauses.append("%s = ANY(d.blocks)")
+            params.append(block.strip())
+        if law_code and law_code.strip():
+            clauses.append("d.law_code = %s")
+            params.append(law_code.strip().upper())
+        if exclude_chunk_ids:
+            clauses.append("NOT (c.id = ANY(%s))")
+            params.append(list(exclude_chunk_ids))
+
+        where_sql = " AND ".join(clauses)
+        params.append(max(1, limit))
+
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                f"""
+                SELECT
+                    c.id AS chunk_id,
+                    c.document_id,
+                    d.law_code,
+                    d.title AS law_title,
+                    c.unit_type,
+                    c.article_number,
+                    c.citation_label,
+                    c.hierarchy_path,
+                    d.source_type,
+                    d.blocks,
+                    c.page_start,
+                    c.page_end,
+                    c.content,
+                    d.vigente
+                FROM legal_chunks c
+                JOIN legal_documents d ON d.id = c.document_id
+                WHERE {where_sql}
+                ORDER BY
+                    CASE c.unit_type
+                        WHEN 'articulo' THEN 0
+                        WHEN 'alcance' THEN 1
+                        WHEN 'disposicion' THEN 2
+                        ELSE 3
+                    END,
+                    RANDOM()
+                LIMIT %s;
+                """,
+                params,
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    def get_active_chunks_for_articles(
+        self,
+        targets: Sequence[tuple[str, str]],
+    ) -> list[dict[str, Any]]:
+        """Resolve `(law_code, article_key)` weak spots against active `vigente=TRUE` chunks."""
+        resolved: list[dict[str, Any]] = []
+        seen_ids: set[int] = set()
+        with self._connect() as conn, conn.cursor() as cur:
+            for law_code, article_key in targets:
+                cur.execute(
+                    """
+                    SELECT
+                        c.id AS chunk_id,
+                        c.document_id,
+                        d.law_code,
+                        d.title AS law_title,
+                        c.unit_type,
+                        c.article_number,
+                        c.citation_label,
+                        c.hierarchy_path,
+                        d.source_type,
+                        d.blocks,
+                        c.page_start,
+                        c.page_end,
+                        c.content,
+                        d.vigente
+                    FROM legal_chunks c
+                    JOIN legal_documents d ON d.id = c.document_id
+                    WHERE d.vigente = TRUE
+                      AND d.law_code = %s
+                      AND (c.article_number = %s OR c.citation_label = %s)
+                    ORDER BY c.chunk_index ASC
+                    LIMIT 1;
+                    """,
+                    (law_code, article_key, article_key),
+                )
+                row = cur.fetchone()
+                if row and int(row["chunk_id"]) not in seen_ids:
+                    seen_ids.add(int(row["chunk_id"]))
+                    resolved.append(dict(row))
+        return resolved
+
+    def get_scope_notes_for_block(self, block: str, limit: int = 2) -> list[dict[str, Any]]:
+        """Fetch active `syllabus_scope` (`alcance.txt`) chunks for a given AGE C1 block."""
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    c.id AS chunk_id,
+                    d.law_code,
+                    c.citation_label,
+                    c.hierarchy_path,
+                    c.content
+                FROM legal_chunks c
+                JOIN legal_documents d ON d.id = c.document_id
+                WHERE d.vigente = TRUE
+                  AND d.source_type = 'syllabus_scope'
+                  AND %s = ANY(d.blocks)
+                ORDER BY c.chunk_index ASC
+                LIMIT %s;
+                """,
+                (block.strip(), limit),
+            )
+            return [dict(r) for r in cur.fetchall()]
+
+    # ------------------------------------------------------------------
     # Ingestion Job Tracking
     # ------------------------------------------------------------------
 

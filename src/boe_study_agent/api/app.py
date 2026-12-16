@@ -13,21 +13,35 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, 
 
 from boe_study_agent.api.dependencies import AppContainer, build_default_container
 from boe_study_agent.api.schemas import (
+    AnswerFeedbackResponse,
+    AnswerQuestionRequest,
+    CreateExamSessionRequest,
+    CreateWeakSpotReviewRequest,
+    ExamSessionSubmissionResponse,
     HealthResponse,
     IngestAcceptedResponse,
     IngestPathRequest,
     MermaidResponse,
+    SubmitExamSessionRequest,
     TutorChatRequest,
+    WeakSpotReviewResponse,
 )
 from boe_study_agent.config import Settings
+from boe_study_agent.db.exam_repository import AlreadyAnsweredError
+from boe_study_agent.exam.service import NoEligibleSourcesError
 from boe_study_agent.ingestion.discovery import SUPPORTED_EXTENSIONS
 from boe_study_agent.schemas import (
     AgentRunRecord,
+    ArticleMasteryRecord,
     CorpusStats,
+    ExamSessionDetail,
+    ExamSessionSummary,
+    ExamSessionType,
     IngestionErrorItem,
     IngestionJobRecord,
     LegalDocumentRecord,
     SourceType,
+    StudyProgressSummary,
 )
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
@@ -355,6 +369,176 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Ingestion job '{job_id}' not found.",
             ) from exc
+
+    # ------------------------------------------------------------------
+    # Exam Simulator, Supuesto Práctico & Weak-Spot Study Progress
+    # ------------------------------------------------------------------
+
+    def _require_exam_service(ctx: AppContainer) -> object:
+        if ctx.exam_service is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Exam study service is not configured.",
+            )
+        return ctx.exam_service
+
+    @app.post(
+        "/api/v1/exam/sessions",
+        response_model=ExamSessionDetail,
+        status_code=status.HTTP_201_CREATED,
+        tags=["exam"],
+    )
+    def create_exam_session(request: CreateExamSessionRequest) -> ExamSessionDetail:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        try:
+            return svc.create_exam_session(  # type: ignore[attr-defined]
+                session_type=request.session_type,
+                num_questions=request.num_questions,
+                difficulty=request.difficulty,
+                exam_profile=request.exam_profile,
+                custom_weights=request.custom_weights,
+                block=request.block,
+                law_code=request.law_code,
+                topic=request.topic,
+                penalty_per_wrong=request.penalty_per_wrong,
+            )
+        except NoEligibleSourcesError as exc:
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+    @app.get(
+        "/api/v1/exam/sessions",
+        response_model=list[ExamSessionSummary],
+        tags=["exam"],
+    )
+    def list_exam_sessions(
+        limit: Annotated[int, Query(ge=1, le=100)] = 20,
+        session_type: ExamSessionType | None = None,
+    ) -> list[ExamSessionSummary]:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        return svc.list_sessions(limit=limit, session_type=session_type)  # type: ignore[attr-defined]
+
+    @app.get(
+        "/api/v1/exam/sessions/{session_id}",
+        response_model=ExamSessionDetail,
+        tags=["exam"],
+    )
+    def get_exam_session(session_id: UUID) -> ExamSessionDetail:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        detail = svc.get_session(session_id)  # type: ignore[attr-defined]
+        if detail is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Exam session '{session_id}' not found.",
+            )
+        return detail
+
+    @app.post(
+        "/api/v1/exam/sessions/{session_id}/answer",
+        response_model=AnswerFeedbackResponse,
+        tags=["exam"],
+    )
+    def answer_exam_question(
+        session_id: UUID,
+        request: AnswerQuestionRequest,
+    ) -> AnswerFeedbackResponse:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        try:
+            sess, q_view, mastery = svc.answer_question(  # type: ignore[attr-defined]
+                session_id=session_id,
+                question_id=request.question_id,
+                selected_option=request.selected_option,
+                leave_blank=request.leave_blank,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except AlreadyAnsweredError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return AnswerFeedbackResponse(session=sess, question=q_view, article_mastery=mastery)
+
+    @app.post(
+        "/api/v1/exam/sessions/{session_id}/submit",
+        response_model=ExamSessionSubmissionResponse,
+        tags=["exam"],
+    )
+    def submit_exam_session(
+        session_id: UUID,
+        request: SubmitExamSessionRequest,
+    ) -> ExamSessionSubmissionResponse:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        try:
+            detail, by_law, masteries = svc.submit_session(  # type: ignore[attr-defined]
+                session_id=session_id,
+                answers=[
+                    (a.question_id, a.selected_option, a.leave_blank) for a in request.answers
+                ],
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        except AlreadyAnsweredError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+        return ExamSessionSubmissionResponse(
+            session=detail,
+            by_law=by_law,
+            updated_mastery=masteries,
+        )
+
+    @app.get(
+        "/api/v1/progress/summary",
+        response_model=StudyProgressSummary,
+        tags=["progress"],
+    )
+    def progress_summary() -> StudyProgressSummary:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        return svc.get_progress_summary()  # type: ignore[attr-defined]
+
+    @app.get(
+        "/api/v1/progress/weak-spots",
+        response_model=list[ArticleMasteryRecord],
+        tags=["progress"],
+    )
+    def progress_weak_spots(
+        block: str | None = None,
+        law_code: str | None = None,
+        limit: Annotated[int, Query(ge=1, le=50)] = 15,
+        max_accuracy_pct: Annotated[float, Query(ge=0.0, le=100.0)] = 85.0,
+    ) -> list[ArticleMasteryRecord]:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        return svc.list_weak_spots(  # type: ignore[attr-defined]
+            block=block,
+            law_code=law_code,
+            limit=limit,
+            max_accuracy_pct=max_accuracy_pct,
+        )
+
+    @app.post(
+        "/api/v1/review/session",
+        response_model=WeakSpotReviewResponse,
+        tags=["progress"],
+    )
+    def create_review_session(request: CreateWeakSpotReviewRequest) -> WeakSpotReviewResponse:
+        ctx = get_container()
+        svc = _require_exam_service(ctx)
+        has_weak, diagnosis, targeted, detail, trace = svc.create_weak_spot_review(  # type: ignore[attr-defined]
+            num_questions=request.num_questions,
+            difficulty=request.difficulty,
+            block=request.block,
+            law_code=request.law_code,
+            penalty_per_wrong=request.penalty_per_wrong,
+        )
+        return WeakSpotReviewResponse(
+            has_weak_spots=has_weak,
+            diagnosis=diagnosis,
+            targeted_articles=targeted,
+            session=detail,
+            trace=trace,
+        )
 
     return app
 

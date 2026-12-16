@@ -10,9 +10,11 @@ from pathlib import Path
 import uvicorn
 
 from boe_study_agent.config import Settings, get_settings
+from boe_study_agent.db.exam_repository import ExamRepository
 from boe_study_agent.db.repository import LegalCorpusRepository
 from boe_study_agent.db.runs_repository import AgentRunsRepository
 from boe_study_agent.db.schema import drop_schema, ensure_schema
+from boe_study_agent.exam.service import ExamStudyService
 from boe_study_agent.graph.checkpointer import CheckpointerManager
 from boe_study_agent.graph.workflow import TutorAgentService
 from boe_study_agent.ingestion.chunker import chunk_document
@@ -243,6 +245,99 @@ def _cmd_serve(args: argparse.Namespace, _settings: Settings) -> int:
     return 0
 
 
+def _cmd_exam(args: argparse.Namespace, settings: Settings) -> int:
+    ensure_schema(settings.database_url, embedding_dimensions=settings.embedding_dimensions)
+    corpus_repo = LegalCorpusRepository(settings.database_url)
+    runs_store = AgentRunsRepository(settings.database_url)
+    exam_store = ExamRepository(settings.database_url)
+    embedder = create_embedding_client(settings, force_mock=args.mock)
+    chat_client = create_chat_client(settings, force_mock=args.mock)
+    retriever = HybridRetriever(
+        database_url=settings.database_url,
+        embedding_client=embedder,
+        default_top_k=settings.rag_top_k,
+        default_rrf_k=settings.rag_rrf_k,
+    )
+    cp_mgr = CheckpointerManager.create_postgres(settings.database_url)
+    try:
+        tutor = TutorAgentService(
+            retriever=retriever,
+            chat_client=chat_client,
+            runs_store=runs_store,
+            settings=settings,
+            checkpointer=cp_mgr.saver,
+            corpus_source=corpus_repo,
+            exam_store=exam_store,
+        )
+        svc = ExamStudyService(
+            tutor_service=tutor,
+            exam_store=exam_store,
+            runs_store=runs_store,
+            settings=settings,
+        )
+        session = svc.create_exam_session(
+            session_type=args.mode,
+            num_questions=args.questions,
+            difficulty=args.difficulty,
+            exam_profile=args.profile,
+            block=args.block,
+            law_code=args.law_code,
+            topic=args.topic,
+            penalty_per_wrong=args.penalty,
+        )
+    finally:
+        cp_mgr.close()
+
+    if args.json:
+        print(session.model_dump_json(indent=2))
+        return 0
+
+    print(
+        f"Session {session.id} | type={session.session_type} | profile={session.exam_profile} "
+        f"| weights={session.block_weights} | questions={session.total_questions}"
+    )
+    if session.case_scenario:
+        print("\n=== SUPUESTO PRÁCTICO ===\n" + session.case_scenario + "\n")
+    for q in session.questions:
+        print(f"P{q.question_index + 1}. [{q.citation_label}] {q.stem}")
+        for letter in ("A", "B", "C", "D"):
+            print(f"   {letter}) {q.options[letter]}")
+        print()
+    if args.show_trace:
+        print("Traza LangGraph:")
+        for step in session.trace:
+            print(f"  -> {step.node} ({step.latency_ms}ms, {step.status}): {step.summary}")
+    return 0
+
+
+def _cmd_progress(args: argparse.Namespace, settings: Settings) -> int:
+    ensure_schema(settings.database_url, embedding_dimensions=settings.embedding_dimensions)
+    exam_store = ExamRepository(settings.database_url)
+    summary = exam_store.get_progress_summary()
+    if args.json:
+        print(summary.model_dump_json(indent=2))
+        return 0
+    print(f"Sessions:           {summary.completed_sessions}/{summary.total_sessions} completed")
+    print(
+        f"Answered:           {summary.total_answered} "
+        f"(ok={summary.total_correct}, wrong={summary.total_wrong}, blank={summary.total_blank})"
+    )
+    print(f"Overall accuracy:   {summary.overall_accuracy_pct:.1f}%")
+    print(f"Weighted AGE C1:    {summary.weighted_readiness_pct:.1f}%")
+    print(
+        f"Avg score:          {summary.average_score_over_10:.2f}/10 "
+        f"({summary.average_score_over_50:.2f}/50 INAP)"
+    )
+    if summary.weak_spots:
+        print("\nPuntos flojos prioritarios:")
+        for w in summary.weak_spots[:5]:
+            print(
+                f"  - {w.citation_label}: {w.correct_count}/{w.attempts} "
+                f"({w.accuracy_pct:.0f}%, mastery={w.mastery_score:.1f})"
+            )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="boe-agent",
@@ -314,6 +409,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--port", type=int, default=8000)
     p_serve.add_argument("--reload", action="store_true")
 
+    p_exam = sub.add_parser("exam", help="Generate an AGE C1 Practice, Simulacro, or Case Study.")
+    p_exam.add_argument(
+        "--mode",
+        choices=["practice", "simulacro", "supuesto_practico"],
+        default="practice",
+    )
+    p_exam.add_argument(
+        "--profile",
+        choices=["age_c1_parte1", "age_c1_parte2", "uniform"],
+        default=None,
+    )
+    p_exam.add_argument("--questions", type=int, default=3)
+    p_exam.add_argument("--difficulty", choices=["facil", "medio", "dificil"], default="medio")
+    p_exam.add_argument("--block", default=None)
+    p_exam.add_argument("--law-code", default=None)
+    p_exam.add_argument("--topic", default=None)
+    p_exam.add_argument("--penalty", type=float, default=None)
+    p_exam.add_argument("--show-trace", action="store_true")
+    p_exam.add_argument("--mock", action="store_true")
+    p_exam.add_argument("--json", action="store_true")
+
+    p_prog = sub.add_parser("progress", help="Show AGE C1 study progress and weak spots.")
+    p_prog.add_argument("--json", action="store_true")
+
     return parser
 
 
@@ -336,6 +455,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_ask(args, settings)
     if args.command == "serve":
         return _cmd_serve(args, settings)
+    if args.command == "exam":
+        return _cmd_exam(args, settings)
+    if args.command == "progress":
+        return _cmd_progress(args, settings)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

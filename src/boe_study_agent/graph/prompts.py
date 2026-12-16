@@ -139,3 +139,136 @@ def build_tutor_messages(
         {"role": "system", "content": TUTOR_SYSTEM_PROMPT},
         {"role": "user", "content": "\n\n".join(parts)},
     ]
+
+
+CASE_SCENARIO_SYSTEM_PROMPT = """Eres miembro del Tribunal Calificador del INAP para las
+oposiciones al Cuerpo General Administrativo de la Administración del Estado (Subgrupo C1).
+Tu tarea es redactar el ENUNCIADO NARRATIVO de un **Supuesto Práctico oficial** (Segunda Parte
+del ejercicio único) realista, coherente y en español impecable.
+
+REGLAS ESTRICTAS:
+1. Sitúa el caso en una unidad administrativa real-tipo (por ejemplo, una Subdirección General de
+   un Ministerio o un Organismo Autónomo estatal) con personajes ficticios neutrales (funcionarios
+   de carrera, interinos, ciudadanos, empresas licitadoras), fechas concretas y hechos precisos.
+2. El enunciado DEBE conectar de forma natural las situaciones jurídicas que permiten preguntar
+   sobre TODOS los artículos del BOE listados a continuación (SIN desvelar las respuestas ni
+   citar literalmente los números de artículo en el relato, igual que un supuesto real del INAP).
+3. Extensión objetivo: 2 a 4 párrafos claros y densos en hechos prácticos (200 a 420 palabras).
+4. Devuelve EXCLUSIVAMENTE un objeto JSON válido:
+   {"case_scenario": "Texto completo del supuesto práctico en español..."}"""
+
+
+EXAM_QUESTION_SYSTEM_PROMPT = """Eres redactor oficial de preguntas tipo test del INAP para las
+oposiciones al Cuerpo General Administrativo de la Administración del Estado (AGE C1).
+Debes generar UNA pregunta tipo test de 4 opciones (A, B, C, D) estrictamente basada en el
+fragmento normativo proporcionado (y, si se facilita, en el Supuesto Práctico adjunto).
+
+REGLAS NO NEGOCIABLES:
+1. UNA sola opción correcta (`A`, `B`, `C` o `D`) y TRES distractores verosímiles y distintos
+   entre sí (evita opciones absurdas o "todas las anteriores").
+2. La respuesta correcta y las explicaciones DEBEN estar 100% respaldadas por el texto literal del
+   fragmento recuperado. Prohibido inventar plazos, órganos o porcentajes fuera del fragmento.
+3. Adapta el estilo a la dificultad solicitada:
+   - `facil`: regla directa, plazo básico o concepto principal del artículo.
+   - `medio`: matices, requisitos, excepciones o aplicación directa a un caso concreto.
+   - `dificil`: pregunta trampa oficial INAP ("Señale la afirmación INCORRECTA", excepciones
+     acumulativas, distinción de plazos/órganos similares o aplicación compleja al supuesto).
+4. En `explanation` cita SIEMPRE la ley y el artículo/apartado exacto.
+5. En `option_explanations` explica brevemente para CADA letra (`A`, `B`, `C`, `D`) por qué es
+   correcta o por qué es incorrecta citando el artículo.
+6. Devuelve EXCLUSIVAMENTE un objeto JSON válido con estas claves exactas:
+{
+  "stem": "Enunciado claro de la pregunta en español",
+  "options": {
+    "A": "Texto opción A",
+    "B": "Texto opción B",
+    "C": "Texto opción C",
+    "D": "Texto opción D"
+  },
+  "correct_option": "A",
+  "explanation": "Justificación jurídica exacta citando Ley y artículo/apartado.",
+  "option_explanations": {
+    "A": "Por qué A es correcta o incorrecta...",
+    "B": "Por qué B es correcta o incorrecta...",
+    "C": "Por qué C es correcta o incorrecta...",
+    "D": "Por qué D es correcta o incorrecta..."
+  },
+  "source_chunk_id": 123
+}"""
+
+
+def build_case_scenario_messages(
+    *,
+    source_chunks: Sequence[dict[str, Any]],
+    difficulty: str,
+) -> list[dict[str, str]]:
+    """Build prompt to generate an authentic INAP AGE C1 ministerial case narrative."""
+    anchors: list[str] = []
+    for idx, ch in enumerate(source_chunks, start=1):
+        label = ch.get("citation_label", "")
+        hierarchy = ch.get("hierarchy_path", "")
+        snippet = str(ch.get("content", ""))[:450].replace("\n", " ")
+        anchors.append(f"{idx}. [{label} | {hierarchy}]: {snippet}")
+
+    user_content = (
+        f"Dificultad del supuesto práctico: {difficulty}\n\n"
+        "ARTÍCULOS DEL BOE QUE DEBEN QUEDAR CONECTADOS EN EL EXPEDIENTE:\n"
+        + "\n".join(anchors)
+        + '\n\nDevuelve JSON estricto: {"case_scenario": "..."}'
+    )
+    return [
+        {"role": "system", "content": CASE_SCENARIO_SYSTEM_PROMPT},
+        {"role": "user", "content": user_content},
+    ]
+
+
+def build_exam_question_messages(
+    *,
+    source_chunk: dict[str, Any],
+    difficulty: str,
+    case_scenario: str | None = None,
+    scope_notes: Sequence[dict[str, Any]] = (),
+    correction_feedback: str | None = None,
+) -> list[dict[str, str]]:
+    """Build grounded 4-option AGE C1 exam question prompt for a single active legal chunk."""
+    cid = int(source_chunk["chunk_id"])
+    label = source_chunk.get("citation_label", "")
+    hierarchy = source_chunk.get("hierarchy_path", "")
+    p_start = source_chunk.get("page_start", 1)
+    p_end = source_chunk.get("page_end", p_start)
+    content = str(source_chunk.get("content", ""))[:2800]
+
+    parts: list[str] = [f"DIFICULTAD SOLICITADA: {difficulty}"]
+
+    if case_scenario:
+        parts.append(
+            "ENUNCIADO DEL SUPUESTO PRÁCTICO (la pregunta DEBE aplicarse a los personajes, "
+            "fechas o expedientes concretos de este supuesto):\n"
+            f"{case_scenario}"
+        )
+
+    if scope_notes:
+        notes_text = "\n".join(
+            f"- {str(n.get('content', ''))[:400]}" for n in scope_notes[:1]
+        )
+        parts.append(f"ALCANCE OFICIAL DEL BLOQUE (respetar foco de examen):\n{notes_text}")
+
+    parts.append(
+        f"FRAGMENTO NORMATIVO FUENTE [source_chunk_id={cid}]:\n"
+        f"Cita: {label} | Págs: {p_start}-{p_end}\n"
+        f"Jerarquía: {hierarchy}\n"
+        f"Texto:\n{content}"
+    )
+
+    if correction_feedback:
+        parts.append(
+            "CORRECCIÓN OBLIGATORIA (REINTENTO):\n"
+            f"{correction_feedback}\n"
+            f"Asegúrate de devolver 4 opciones A/B/C/D distintas, `option_explanations` para "
+            f"A, B, C y D, y `source_chunk_id`: {cid}."
+        )
+
+    return [
+        {"role": "system", "content": EXAM_QUESTION_SYSTEM_PROMPT},
+        {"role": "user", "content": "\n\n".join(parts)},
+    ]

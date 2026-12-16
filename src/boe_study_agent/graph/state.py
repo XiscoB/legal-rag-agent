@@ -1,4 +1,4 @@
-"""Typed LangGraph state definition for the stateful study agent."""
+"""Typed LangGraph state definition shared across Tutor, Exam Simulator, and Review modes."""
 
 from __future__ import annotations
 
@@ -17,16 +17,16 @@ class StudyAgentState(TypedDict, total=False):
     # Per-turn inputs (reset on each invocation)
     run_id: str
     thread_id: str
-    mode: str
+    mode: str  # "tutor" | "exam" | "review"
     user_query: str
     standalone_query: str
     filters: dict[str, Any]
 
-    # Retrieval & syllabus scope context
+    # Retrieval & syllabus scope context (Tutor + Exam)
     retrieved_chunks: list[dict[str, Any]]
     scope_notes: list[dict[str, Any]]
 
-    # Grounding & generation state
+    # Tutor grounding & generation state
     evidence_sufficient: bool
     grounding_reason: str
     draft_answer: str
@@ -36,6 +36,19 @@ class StudyAgentState(TypedDict, total=False):
     llm_abstention_reason: str | None
     correction_feedback: str | None
     retry_count: int
+
+    # Exam Simulator & Supuesto Práctico & Weak-Spot Review state (Spec 003)
+    exam_config: dict[str, Any]
+    effective_block_weights: dict[str, float]
+    weak_spots: list[dict[str, Any]]
+    review_diagnosis: str | None
+    case_scenario: str | None
+    exam_source_chunks: list[dict[str, Any]]
+    exam_cursor: int
+    question_retry_count: int
+    question_correction_feedback: str | None
+    current_question_draft: dict[str, Any] | None
+    verified_exam_questions: list[dict[str, Any]]
 
     # Final verified turn output
     verified_citations: list[dict[str, Any]]
