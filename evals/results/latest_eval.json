@@ -1,0 +1,203 @@
+{
+  "dataset": "boe-age-c1-public-sample-v1",
+  "timestamp_utc": "2026-12-16T11:47:19.332499+00:00",
+  "models": {
+    "embedding": "ollama/bge-m3",
+    "llm": "ollama/qwen2.5:7b-instruct"
+  },
+  "corpus": {
+    "source": "sample_docs",
+    "processed_files": 4,
+    "total_chunks": 16
+  },
+  "metrics": {
+    "recall_at_1": 1.0,
+    "recall_at_5": 1.0,
+    "mrr": 1.0,
+    "grounded_answer_rate": 1.0,
+    "verified_citation_rate": 1.0,
+    "expected_article_citation_rate": 1.0,
+    "abstention_accuracy": 1.0,
+    "in_corpus_count": 11,
+    "abstention_count": 5
+  },
+  "exam_verification": {
+    "practice_requested": 3,
+    "practice_verified": 3,
+    "supuesto_requested": 2,
+    "supuesto_verified": 2,
+    "supuesto_has_narrative": true,
+    "supuesto_excludes_b1_b6": true
+  },
+  "in_corpus_details": [
+    {
+      "id": "ce-art1",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "CE 1978, art. 1",
+        "CE 1978, art. 14"
+      ],
+      "latency_ms": 13627.89
+    },
+    {
+      "id": "ce-art9-unaccented",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "CE 1978, art. 9"
+      ],
+      "latency_ms": 16103.71
+    },
+    {
+      "id": "ce-art14",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "CE 1978, art. 14"
+      ],
+      "latency_ms": 14364.54
+    },
+    {
+      "id": "ce-art103",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "CE 1978, art. 103"
+      ],
+      "latency_ms": 11814.07
+    },
+    {
+      "id": "lpacap-art21",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 39/2015, art. 21"
+      ],
+      "latency_ms": 13633.12
+    },
+    {
+      "id": "lpacap-art24-unaccented",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 39/2015, art. 24"
+      ],
+      "latency_ms": 18276.4
+    },
+    {
+      "id": "lpacap-art47",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 39/2015, art. 47"
+      ],
+      "latency_ms": 18556.56
+    },
+    {
+      "id": "lpacap-art122",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 39/2015, art. 122"
+      ],
+      "latency_ms": 17885.57
+    },
+    {
+      "id": "lpacap-art124",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 39/2015, art. 124"
+      ],
+      "latency_ms": 14516.52
+    },
+    {
+      "id": "lrjsp-art23",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 40/2015, art. 23"
+      ],
+      "latency_ms": 16311.29
+    },
+    {
+      "id": "lrjsp-art49",
+      "retrieval_rank": 1,
+      "abstained": false,
+      "citations_valid": true,
+      "cited_expected_article": true,
+      "citations": [
+        "Ley 40/2015, art. 49"
+      ],
+      "latency_ms": 15097.2
+    }
+  ],
+  "abstention_details": [
+    {
+      "id": "abs-paella",
+      "category": "off_topic",
+      "abstained": true,
+      "citation_count": 0,
+      "passed": true,
+      "reason": "Evidencia insuficiente: sin coincidencia léxica y similitud vectorial máxima (0.288) inferior al umbral (0.450).",
+      "latency_ms": 5952.47
+    },
+    {
+      "id": "abs-futbol",
+      "category": "off_topic",
+      "abstained": true,
+      "citation_count": 0,
+      "passed": true,
+      "reason": "Evidencia insuficiente: sin coincidencia léxica y similitud vectorial máxima (0.276) inferior al umbral (0.450).",
+      "latency_ms": 2591.4
+    },
+    {
+      "id": "abs-lcsp-unloaded",
+      "category": "unloaded_law",
+      "abstained": true,
+      "citation_count": 0,
+      "passed": true,
+      "reason": "Evidencia insuficiente: sin coincidencia léxica y similitud vectorial máxima (0.445) inferior al umbral (0.450).",
+      "latency_ms": 2643.72
+    },
+    {
+      "id": "abs-trebep-unloaded",
+      "category": "unloaded_law",
+      "abstained": true,
+      "citation_count": 0,
+      "passed": true,
+      "reason": "Evidencia insuficiente: sin coincidencia léxica y similitud vectorial máxima (0.383) inferior al umbral (0.450).",
+      "latency_ms": 2643.03
+    },
+    {
+      "id": "abs-lgp-unloaded",
+      "category": "unloaded_law",
+      "abstained": true,
+      "citation_count": 0,
+      "passed": true,
+      "reason": "Evidencia insuficiente: sin coincidencia léxica y similitud vectorial máxima (0.380) inferior al umbral (0.450).",
+      "latency_ms": 2655.33
+    }
+  ]
+}

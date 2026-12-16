@@ -1,0 +1,110 @@
+{
+  "dataset_name": "boe-age-c1-public-sample-v1",
+  "description": "Spanish AGE C1 evaluation dataset over committed public BOE excerpts (CE 1978, Ley 39/2015, Ley 40/2015) plus out-of-corpus and unloaded-law abstention tests.",
+  "in_corpus_cases": [
+    {
+      "id": "ce-art1",
+      "query": "¿Cuál es la forma política del Estado español y qué valores superiores propugna la Constitución?",
+      "expected_law_code": "BOE-A-1978-31229",
+      "expected_article": "1",
+      "block": null
+    },
+    {
+      "id": "ce-art9-unaccented",
+      "query": "principio de legalidad jerarquia normativa irretroactividad articulo 9 constitucion",
+      "expected_law_code": "BOE-A-1978-31229",
+      "expected_article": "9",
+      "block": "B1"
+    },
+    {
+      "id": "ce-art14",
+      "query": "¿Qué establece la Constitución sobre la igualdad ante la ley y la no discriminación?",
+      "expected_law_code": "BOE-A-1978-31229",
+      "expected_article": "14",
+      "block": "B1"
+    },
+    {
+      "id": "ce-art103",
+      "query": "¿Conforme a qué principios actúa la Administración Pública según el artículo 103 de la Constitución?",
+      "expected_law_code": "BOE-A-1978-31229",
+      "expected_article": "103",
+      "block": null
+    },
+    {
+      "id": "lpacap-art21",
+      "query": "¿Cuál es el plazo máximo por defecto para notificar la resolución cuando la norma no fija uno?",
+      "expected_law_code": "BOE-A-2015-10565",
+      "expected_article": "21",
+      "block": "B3"
+    },
+    {
+      "id": "lpacap-art24-unaccented",
+      "query": "silencio administrativo procedimientos iniciados a solicitud del interesado articulo 24",
+      "expected_law_code": "BOE-A-2015-10565",
+      "expected_article": "24",
+      "block": "B3"
+    },
+    {
+      "id": "lpacap-art47",
+      "query": "¿En qué casos son nulos de pleno derecho los actos de las Administraciones Públicas?",
+      "expected_law_code": "BOE-A-2015-10565",
+      "expected_article": "47",
+      "block": "B3"
+    },
+    {
+      "id": "lpacap-art122",
+      "query": "¿Cuál es el plazo para interponer y para resolver el recurso de alzada contra un acto expreso?",
+      "expected_law_code": "BOE-A-2015-10565",
+      "expected_article": "122",
+      "block": "B3"
+    },
+    {
+      "id": "lpacap-art124",
+      "query": "¿Cuál es el plazo para interponer y resolver el recurso potestativo de reposición?",
+      "expected_law_code": "BOE-A-2015-10565",
+      "expected_article": "124",
+      "block": "B3"
+    },
+    {
+      "id": "lrjsp-art23",
+      "query": "¿Qué grados de parentesco por consanguinidad y afinidad son motivo de abstención?",
+      "expected_law_code": "BOE-A-2015-10566",
+      "expected_article": "23",
+      "block": "B3"
+    },
+    {
+      "id": "lrjsp-art49",
+      "query": "¿Cuál es la duración máxima de los convenios administrativos y su posible prórroga?",
+      "expected_law_code": "BOE-A-2015-10566",
+      "expected_article": "49",
+      "block": "B3"
+    }
+  ],
+  "abstention_cases": [
+    {
+      "id": "abs-paella",
+      "query": "¿Cuál es la receta tradicional de la paella valenciana y sus ingredientes?",
+      "category": "off_topic"
+    },
+    {
+      "id": "abs-futbol",
+      "query": "¿Cuántos jugadores titulares tiene un equipo de baloncesto en pista?",
+      "category": "off_topic"
+    },
+    {
+      "id": "abs-lcsp-unloaded",
+      "query": "¿Cuál es el importe máximo de un contrato menor de obras según el artículo 118 de la Ley 9/2017 de Contratos del Sector Público?",
+      "category": "unloaded_law"
+    },
+    {
+      "id": "abs-trebep-unloaded",
+      "query": "¿Cuántos años de reserva del puesto de trabajo tiene la excedencia por cuidado de familiares según el artículo 89 del TREBEP?",
+      "category": "unloaded_law"
+    },
+    {
+      "id": "abs-lgp-unloaded",
+      "query": "¿Qué porcentaje del límite de gasto no financiero representa el Fondo de Contingencia en la Ley 47/2003 General Presupuestaria?",
+      "category": "unloaded_law"
+    }
+  ]
+}
