@@ -262,6 +262,7 @@ class LegalCorpusRepository:
         source_type: str,
         parser_backend: str,
         total_files: int = 0,
+        status: JobStatus = "running",
     ) -> IngestionJobRecord:
         with self._connect() as conn:
             with conn.cursor() as cur:
@@ -270,10 +271,10 @@ class LegalCorpusRepository:
                     INSERT INTO ingestion_jobs (
                         id, status, target_path, source_type, parser_backend, total_files
                     )
-                    VALUES (%s, 'running', %s, %s, %s, %s)
+                    VALUES (%s, %s, %s, %s, %s, %s)
                     RETURNING *;
                     """,
-                    (job_id, target_path, source_type, parser_backend, total_files),
+                    (job_id, status, target_path, source_type, parser_backend, total_files),
                 )
                 row = cur.fetchone()
             conn.commit()

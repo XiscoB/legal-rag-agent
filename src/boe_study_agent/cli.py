@@ -7,15 +7,20 @@ import json
 import sys
 from pathlib import Path
 
+import uvicorn
+
 from boe_study_agent.config import Settings, get_settings
 from boe_study_agent.db.repository import LegalCorpusRepository
+from boe_study_agent.db.runs_repository import AgentRunsRepository
 from boe_study_agent.db.schema import drop_schema, ensure_schema
+from boe_study_agent.graph.checkpointer import CheckpointerManager
+from boe_study_agent.graph.workflow import TutorAgentService
 from boe_study_agent.ingestion.chunker import chunk_document
 from boe_study_agent.ingestion.cleaner import clean_pages, extract_document_metadata
 from boe_study_agent.ingestion.discovery import classify_source_type, infer_blocks_from_path
 from boe_study_agent.ingestion.parsers.factory import create_parser
 from boe_study_agent.ingestion.service import IngestionService
-from boe_study_agent.models.factory import create_embedding_client
+from boe_study_agent.models.factory import create_chat_client, create_embedding_client
 from boe_study_agent.retrieval.hybrid import HybridRetriever
 from boe_study_agent.schemas import IngestionProgressEvent
 
@@ -173,6 +178,71 @@ def _cmd_inspect_pdf(args: argparse.Namespace, settings: Settings) -> int:
     return 0
 
 
+def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
+    ensure_schema(settings.database_url, embedding_dimensions=settings.embedding_dimensions)
+    embedder = create_embedding_client(settings, force_mock=args.mock)
+    chat_client = create_chat_client(settings, force_mock=args.mock)
+    retriever = HybridRetriever(
+        database_url=settings.database_url,
+        embedding_client=embedder,
+        default_top_k=settings.rag_top_k,
+        default_rrf_k=settings.rag_rrf_k,
+    )
+    runs_store = AgentRunsRepository(settings.database_url)
+    checkpointer_mgr = CheckpointerManager.create_postgres(settings.database_url)
+    try:
+        tutor = TutorAgentService(
+            retriever=retriever,
+            chat_client=chat_client,
+            runs_store=runs_store,
+            settings=settings,
+            checkpointer=checkpointer_mgr.saver,
+        )
+        run = tutor.ask(
+            args.question,
+            thread_id=args.thread,
+            block=args.block,
+            law_code=args.law_code,
+            top_k=args.top_k,
+        )
+    finally:
+        checkpointer_mgr.close()
+
+    if args.json:
+        print(run.model_dump_json(indent=2))
+        return 0
+
+    status_badge = "ABSTAINED" if run.abstained else "GROUNDED"
+    print(f"[{status_badge}] thread={run.thread_id} | run={run.run_id} | {run.total_latency_ms}ms")
+    if run.standalone_query != run.user_query:
+        print(f"Rewritten query: {run.standalone_query}")
+    print("\n" + run.answer)
+    if run.study_tip:
+        print(f"\nConsejo AGE C1: {run.study_tip}")
+    if run.citations:
+        print("\nCitas verificadas:")
+        for c in run.citations:
+            print(
+                f"  - [{c.citation_label}] ({c.law_code}, pp. {c.page_start}-{c.page_end}) "
+                f"| {c.hierarchy_path}"
+            )
+    if args.show_trace:
+        print("\nTraza LangGraph:")
+        for step in run.trace:
+            print(f"  -> {step.node} ({step.latency_ms}ms, {step.status}): {step.summary}")
+    return 0
+
+
+def _cmd_serve(args: argparse.Namespace, _settings: Settings) -> int:
+    uvicorn.run(
+        "boe_study_agent.api.app:app",
+        host=args.host,
+        port=args.port,
+        reload=args.reload,
+    )
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="boe-agent",
@@ -229,6 +299,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument("--parser", choices=["pymupdf", "docling"], default=None)
     p_inspect.add_argument("--max-chunks", type=int, default=10)
 
+    p_ask = sub.add_parser("ask", help="Ask the stateful LangGraph Legal Tutor a question.")
+    p_ask.add_argument("question", help="Legal study question in Spanish.")
+    p_ask.add_argument("--thread", default=None, help="Thread ID for multi-turn memory.")
+    p_ask.add_argument("--block", default=None, help="Optional block filter (e.g. B3).")
+    p_ask.add_argument("--law-code", default=None, help="Optional law code filter.")
+    p_ask.add_argument("--top-k", type=int, default=8)
+    p_ask.add_argument("--show-trace", action="store_true", help="Print LangGraph node trace.")
+    p_ask.add_argument("--mock", action="store_true", help="Use offline mock providers.")
+    p_ask.add_argument("--json", action="store_true")
+
+    p_serve = sub.add_parser("serve", help="Run the FastAPI v1 server with Uvicorn.")
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8000)
+    p_serve.add_argument("--reload", action="store_true")
+
     return parser
 
 
@@ -247,6 +332,10 @@ def main(argv: list[str] | None = None) -> int:
         return _cmd_search(args, settings)
     if args.command == "inspect-pdf":
         return _cmd_inspect_pdf(args, settings)
+    if args.command == "ask":
+        return _cmd_ask(args, settings)
+    if args.command == "serve":
+        return _cmd_serve(args, settings)
     parser.error(f"Unknown command: {args.command}")
     return 2
 

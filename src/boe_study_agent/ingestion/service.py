@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable
 from pathlib import Path
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from boe_study_agent.config import Settings
 from boe_study_agent.db.repository import LegalCorpusRepository
@@ -58,6 +58,7 @@ class IngestionService:
         block: str | None = None,
         law_code: str | None = None,
         batch_size: int | None = None,
+        job_id: UUID | None = None,
         progress_callback: ProgressCallback | None = None,
     ) -> IngestionJobRecord:
         """Ingest a single file or block-organized directory with persistent progress tracking."""
@@ -68,14 +69,21 @@ class IngestionService:
             explicit_block=block,
         )
 
-        job_id = uuid4()
-        job = self._repo.create_ingestion_job(
-            job_id=job_id,
-            target_path=str(target_path),
-            source_type=source_type or "auto",
-            parser_backend=self._parser.backend_name,
-            total_files=len(discovered),
-        )
+        if job_id is None:
+            job_id = uuid4()
+            job = self._repo.create_ingestion_job(
+                job_id=job_id,
+                target_path=str(target_path),
+                source_type=source_type or "auto",
+                parser_backend=self._parser.backend_name,
+                total_files=len(discovered),
+            )
+        else:
+            job = self._repo.update_ingestion_job(
+                job_id=job_id,
+                status="running",
+                total_files=len(discovered),
+            )
 
         def emit(event: IngestionProgressEvent) -> None:
             if progress_callback is not None:

@@ -134,13 +134,47 @@ def build_schema_sql(embedding_dimensions: int = 1024) -> list[str]:
         CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_started_at
             ON ingestion_jobs (started_at DESC);
         """,
+        """
+        CREATE TABLE IF NOT EXISTS agent_runs (
+            id UUID PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            mode TEXT NOT NULL CHECK (mode IN ('tutor', 'exam', 'review')),
+            user_query TEXT NOT NULL,
+            standalone_query TEXT NOT NULL,
+            filters_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            answer TEXT NOT NULL,
+            study_tip TEXT NULL,
+            abstained BOOLEAN NOT NULL DEFAULT FALSE,
+            abstention_reason TEXT NULL,
+            verified_citations_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            retrieved_chunks_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            trace_steps_json JSONB NOT NULL DEFAULT '[]'::jsonb,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            model_name TEXT NOT NULL DEFAULT '',
+            total_latency_ms DOUBLE PRECISION NOT NULL DEFAULT 0.0,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_thread_created
+            ON agent_runs (thread_id, created_at ASC);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_created
+            ON agent_runs (created_at DESC);
+        """,
+        """
+        CREATE INDEX IF NOT EXISTS idx_agent_runs_mode_abstained
+            ON agent_runs (mode, abstained, created_at DESC);
+        """,
     ]
 
 
 def drop_schema(database_url: str) -> None:
-    """Drop Spec 001 corpus tables (intended strictly for test/dev resets)."""
+    """Drop application tables (intended strictly for test/dev resets)."""
     with psycopg.connect(database_url, autocommit=False) as conn:
         with conn.cursor() as cur:
+            cur.execute("DROP TABLE IF EXISTS agent_runs CASCADE;")
             cur.execute("DROP TABLE IF EXISTS legal_chunks CASCADE;")
             cur.execute("DROP TABLE IF EXISTS legal_documents CASCADE;")
             cur.execute("DROP TABLE IF EXISTS ingestion_jobs CASCADE;")

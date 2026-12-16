@@ -98,6 +98,10 @@ class Settings(BaseSettings):
         default=Path("user_docs"),
         alias="USER_DOCS_DIR",
     )
+    uploads_dir: Path = Field(
+        default=Path("data/uploads"),
+        alias="UPLOADS_DIR",
+    )
 
     # Retrieval & Exam Defaults
     rag_top_k: int = Field(default=8, ge=1, le=50, alias="RAG_TOP_K")
@@ -106,6 +110,12 @@ class Settings(BaseSettings):
         default=0.015,
         ge=0.0,
         alias="RAG_MIN_EVIDENCE_SCORE",
+    )
+    rag_min_vector_score: float = Field(
+        default=0.45,
+        ge=0.0,
+        le=1.0,
+        alias="RAG_MIN_VECTOR_SCORE",
     )
     exam_default_penalty: float = Field(
         default=0.3333,

@@ -159,3 +159,55 @@ class CorpusStats(BaseModel):
     by_source_type: dict[str, int] = Field(default_factory=dict)
     by_block: dict[str, int] = Field(default_factory=dict)
     recent_jobs: list[IngestionJobRecord] = Field(default_factory=list)
+
+
+AgentMode = Literal["tutor", "exam", "review"]
+
+
+class VerifiedCitation(BaseModel):
+    """Post-generation verified citation referencing an actual retrieved BOE/study chunk."""
+
+    chunk_id: int
+    law_code: str
+    law_title: str
+    citation_label: str
+    hierarchy_path: str
+    page_start: int
+    page_end: int
+    source_type: SourceType
+    excerpt: str
+    vector_score: float = 0.0
+    lexical_score: float = 0.0
+    rrf_score: float = 0.0
+
+
+class TraceStep(BaseModel):
+    """Node-level execution trace emitted by the LangGraph state machine."""
+
+    node: str
+    latency_ms: float = 0.0
+    status: Literal["ok", "retry", "abstained", "error"] = "ok"
+    summary: str = ""
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentRunRecord(BaseModel):
+    """Persisted LangGraph execution record stored locally in `agent_runs`."""
+
+    run_id: UUID
+    thread_id: str
+    mode: AgentMode = "tutor"
+    user_query: str
+    standalone_query: str
+    filters: dict[str, Any] = Field(default_factory=dict)
+    answer: str
+    study_tip: str | None = None
+    abstained: bool = False
+    abstention_reason: str | None = None
+    citations: list[VerifiedCitation] = Field(default_factory=list)
+    retrieved_chunks: list[RetrievalResult] = Field(default_factory=list)
+    trace: list[TraceStep] = Field(default_factory=list)
+    retry_count: int = 0
+    model_name: str = ""
+    total_latency_ms: float = 0.0
+    created_at: datetime | None = None
