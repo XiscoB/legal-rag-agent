@@ -1,0 +1,57 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments & tooling
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local BOE PDFs (keep repo lightweight; download/drop locally)
+data/boe_pdfs/*
+!data/boe_pdfs/README.md
+data/uploads/
+
+# Private study materials & academy notes (NEVER commit copyrighted content)
+user_docs/*
+!user_docs/README.md
+
+# Agent local files & private working prompts
+.agents/
+PROMPT-*.md
+
+# OS & editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo

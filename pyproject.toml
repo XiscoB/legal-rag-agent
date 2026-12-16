@@ -1,0 +1,60 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "boe-study-agent"
+version = "0.1.0"
+description = "Stateful LangGraph study agent for Spanish AGE C1 civil service exams grounded in official BOE legislation."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+authors = [
+    { name = "XiscoB" },
+]
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.28.0",
+    "langchain-core>=0.3.40",
+    "langchain-openai>=0.3.0",
+    "langgraph>=0.3.0",
+    "langgraph-checkpoint-postgres>=2.0.15",
+    "pgvector>=0.3.6",
+    "psycopg[binary,pool]>=3.2.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.7.0",
+    "pymupdf>=1.25.0",
+    "pymupdf4llm>=0.0.17",
+    "python-multipart>=0.0.20",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[project.optional-dependencies]
+docling = [
+    "docling>=2.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.25.0",
+    "ruff>=0.9.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/boe_study_agent"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests", "evals"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "integration: tests requiring a running PostgreSQL + pgvector instance on port 5435",
+]
