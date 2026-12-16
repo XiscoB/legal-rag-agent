@@ -10,6 +10,8 @@ from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import BackgroundTasks, FastAPI, File, Form, HTTPException, Query, UploadFile, status
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
 from boe_study_agent.api.dependencies import AppContainer, build_default_container
 from boe_study_agent.api.schemas import (
@@ -46,6 +48,8 @@ from boe_study_agent.schemas import (
 
 _MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+_STATIC_DIR = _WEB_DIR / "static"
 
 
 def _sanitize_filename(filename: str) -> str:
@@ -539,6 +543,13 @@ def create_app(container: AppContainer | None = None) -> FastAPI:
             session=detail,
             trace=trace,
         )
+
+    if _STATIC_DIR.exists():
+        app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
+
+    @app.get("/", include_in_schema=False)
+    def index_page() -> FileResponse:
+        return FileResponse(_WEB_DIR / "index.html", media_type="text/html; charset=utf-8")
 
     return app
 
