@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var saved = localStorage.getItem("color-scheme");
+        if (saved === "light" || saved === "dark") {
+          document.querySelector('meta[name="color-scheme"]').content = saved;
+        }
+      } catch (_e) {}
+    </script>
+    <title>Legal RAG Agent — Normativa BOE y Evaluación AGE C1</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Saltar al contenido principal</a>
+
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">RAG</span>
+          <div>
+            <h1 class="brand-title">Legal RAG Agent</h1>
+            <p class="brand-subtitle">LangGraph + RAG Jurídico Verificable · Referencia BOE / AGE C1</p>
+          </div>
+        </div>
+
+        <div class="topbar-meta">
+          <div id="health-pill" class="status-pill" aria-live="polite">Conectando…</div>
+          <button
+            id="theme-toggle"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            aria-label="Cambiar tema claro u oscuro"
+          >
+            Tema
+          </button>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="Áreas de estudio">
+        <button type="button" class="nav-btn" data-view="tutor" aria-current="page">
+          Tutor Legal
+        </button>
+        <button type="button" class="nav-btn" data-view="exam">
+          Tests y Simulacros
+        </button>
+        <button type="button" class="nav-btn" data-view="progress">
+          Progreso y Repaso
+        </button>
+        <button type="button" class="nav-btn" data-view="corpus">
+          Temario y PDFs
+        </button>
+      </nav>
+    </header>
+
+    <main id="main-content" class="workspace">
+      <section id="view-tutor" class="view-panel" aria-label="Tutor Legal"></section>
+      <section id="view-exam" class="view-panel" aria-label="Tests y Simulacros" hidden></section>
+      <section id="view-progress" class="view-panel" aria-label="Progreso y Repaso" hidden></section>
+      <section id="view-corpus" class="view-panel" aria-label="Temario y PDFs" hidden></section>
+    </main>
+
+    <footer class="footer">
+      <span>
+        100 % local-first · Citas exactas del BOE · Sin claves API en el navegador · Licencia MIT
+      </span>
+      <span id="footer-model-info"></span>
+    </footer>
+
+    <script type="module" src="/static/app.js"></script>
+  </body>
+</html>

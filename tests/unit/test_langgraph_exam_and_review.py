@@ -5,14 +5,14 @@ from __future__ import annotations
 import json
 from collections.abc import Sequence
 
-from boe_study_agent.config import Settings
-from boe_study_agent.db.exam_repository import InMemoryExamRepository
-from boe_study_agent.db.runs_repository import InMemoryRunsRepository
-from boe_study_agent.exam.service import ExamStudyService
-from boe_study_agent.graph.checkpointer import CheckpointerManager
-from boe_study_agent.graph.workflow import TutorAgentService
-from boe_study_agent.models.base import parse_json_defensive
-from boe_study_agent.schemas import RetrievalResult
+from legal_rag_agent.config import Settings
+from legal_rag_agent.db.exam_repository import InMemoryExamRepository
+from legal_rag_agent.db.runs_repository import InMemoryRunsRepository
+from legal_rag_agent.exam.service import ExamStudyService
+from legal_rag_agent.graph.checkpointer import CheckpointerManager
+from legal_rag_agent.graph.workflow import TutorAgentService
+from legal_rag_agent.models.base import parse_json_defensive
+from legal_rag_agent.schemas import RetrievalResult
 
 
 class _StubCorpusSource:

@@ -12,18 +12,18 @@ from urllib.parse import urlparse, urlunparse
 
 import psycopg
 
-from boe_study_agent.config import Settings
-from boe_study_agent.db.exam_repository import ExamRepository
-from boe_study_agent.db.repository import LegalCorpusRepository
-from boe_study_agent.db.runs_repository import AgentRunsRepository
-from boe_study_agent.db.schema import drop_schema, ensure_schema
-from boe_study_agent.exam.service import ExamStudyService
-from boe_study_agent.graph.checkpointer import CheckpointerManager
-from boe_study_agent.graph.workflow import TutorAgentService
-from boe_study_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
-from boe_study_agent.ingestion.service import IngestionService
-from boe_study_agent.models.factory import create_chat_client, create_embedding_client
-from boe_study_agent.retrieval.hybrid import HybridRetriever
+from legal_rag_agent.config import Settings
+from legal_rag_agent.db.exam_repository import ExamRepository
+from legal_rag_agent.db.repository import LegalCorpusRepository
+from legal_rag_agent.db.runs_repository import AgentRunsRepository
+from legal_rag_agent.db.schema import drop_schema, ensure_schema
+from legal_rag_agent.exam.service import ExamStudyService
+from legal_rag_agent.graph.checkpointer import CheckpointerManager
+from legal_rag_agent.graph.workflow import TutorAgentService
+from legal_rag_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
+from legal_rag_agent.ingestion.service import IngestionService
+from legal_rag_agent.models.factory import create_chat_client, create_embedding_client
+from legal_rag_agent.retrieval.hybrid import HybridRetriever
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET_PATH = REPO_ROOT / "evals" / "golden_dataset.json"
@@ -267,7 +267,7 @@ def run_evaluation(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Run automated BOE Study Agent evaluation suite.")
+    parser = argparse.ArgumentParser(description="Run automated Legal RAG Agent evaluation suite.")
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET_PATH)
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT_PATH)
     parser.add_argument("--mock", action="store_true", help="Run with offline mock models.")

@@ -9,13 +9,13 @@ import httpx
 import pymupdf
 import pytest
 
-from boe_study_agent.ingestion.parsers.base import EmptyDocumentError, ParserUnavailableError
-from boe_study_agent.ingestion.parsers.factory import create_parser
-from boe_study_agent.models.base import MockEmbeddingClient, ModelClientError
-from boe_study_agent.models.chat import OpenAICompatChatClient
-from boe_study_agent.models.embeddings import OllamaEmbeddingClient
-from boe_study_agent.retrieval.rrf import fuse_rrf
-from boe_study_agent.schemas import RetrievalResult
+from legal_rag_agent.ingestion.parsers.base import EmptyDocumentError, ParserUnavailableError
+from legal_rag_agent.ingestion.parsers.factory import create_parser
+from legal_rag_agent.models.base import MockEmbeddingClient, ModelClientError
+from legal_rag_agent.models.chat import OpenAICompatChatClient
+from legal_rag_agent.models.embeddings import OllamaEmbeddingClient
+from legal_rag_agent.retrieval.rrf import fuse_rrf
+from legal_rag_agent.schemas import RetrievalResult
 
 
 def test_pymupdf_parser_extracts_generated_pdf_and_rejects_blank_pdf(tmp_path: Path) -> None:

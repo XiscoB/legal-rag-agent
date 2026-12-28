@@ -1,1 +1,1 @@
-"""Automated Spanish BOE evaluation suite for boe-study-agent."""
+"""Automated Spanish BOE evaluation suite for legal-rag-agent."""

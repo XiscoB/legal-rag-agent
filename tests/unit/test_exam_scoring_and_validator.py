@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from boe_study_agent.exam.scoring import (
+from legal_rag_agent.exam.scoring import (
     ALL_AGE_C1_BLOCKS,
     allocate_block_quotas,
     compute_article_mastery,
@@ -10,7 +10,7 @@ from boe_study_agent.exam.scoring import (
     compute_weighted_readiness,
     resolve_profile_weights,
 )
-from boe_study_agent.exam.validator import validate_generated_question
+from legal_rag_agent.exam.validator import validate_generated_question
 
 
 def test_inap_parte1_70_question_allocation_matches_official_split() -> None:

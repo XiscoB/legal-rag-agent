@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-16
-**Feature**: [spec.md](file:///d:/DevStuff/boe-study-agent/specs/001-legal-pdf-ingestion-and-hybrid-rag/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

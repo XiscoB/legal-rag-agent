@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from boe_study_agent.ingestion.chunker import chunk_document
-from boe_study_agent.schemas import DocumentMetadata, ParsedPage
+from legal_rag_agent.ingestion.chunker import chunk_document
+from legal_rag_agent.schemas import DocumentMetadata, ParsedPage
 
 
 def test_legal_statute_chunking_preserves_hierarchy_and_disposiciones() -> None:

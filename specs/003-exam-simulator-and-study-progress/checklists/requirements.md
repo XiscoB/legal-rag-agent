@@ -2,7 +2,7 @@
 
 **Purpose**: Validate Spec 003 completeness and Constitution alignment before implementation
 **Created**: 2026-12-16
-**Feature**: [spec.md](file:///d:/DevStuff/boe-study-agent/specs/003-exam-simulator-and-study-progress/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

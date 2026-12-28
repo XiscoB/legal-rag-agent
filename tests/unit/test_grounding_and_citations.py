@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from boe_study_agent.graph.grounding import (
+from legal_rag_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
     verify_and_enrich_citations,

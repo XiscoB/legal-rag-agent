@@ -9,7 +9,7 @@ from urllib.parse import urlparse, urlunparse
 import psycopg
 import pytest
 
-from boe_study_agent.config import Settings
+from legal_rag_agent.config import Settings
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SAMPLE_DOCS_DIR = REPO_ROOT / "sample_docs"

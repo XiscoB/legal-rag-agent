@@ -5,13 +5,13 @@ from __future__ import annotations
 from datetime import date
 from pathlib import Path
 
-from boe_study_agent.ingestion.cleaner import (
+from legal_rag_agent.ingestion.cleaner import (
     clean_pages,
     extract_document_metadata,
     is_boilerplate_line,
     is_toc_leader_line,
 )
-from boe_study_agent.schemas import ParsedPage
+from legal_rag_agent.schemas import ParsedPage
 
 
 def test_strips_boe_and_doue_boilerplate_lines() -> None:

@@ -6,7 +6,7 @@ Administración del Estado (Subgrupo C1 — Ingreso Libre)** competitive exam ad
 **INAP** (*Instituto Nacional de Administración Pública*).
 
 This document is the source of truth for the weighting profiles, scoring formulas, and case-study
-generation prompts used in `boe-study-agent` (Spec `003`).
+generation prompts used in `legal-rag-agent` (Spec `003`).
 
 ---
 
@@ -44,7 +44,7 @@ per question (single correct answer) and identical penalty rules:
 | **Total** | **All 6 Blocks (45 topics)** | **70** | **100.00%** | **70.0** |
 
 > **Renormalization Rule**: When the local PostgreSQL corpus only has a subset of blocks indexed
-> (for example, only `B3` or `B1 + B3`), `boe-study-agent` renormalizes the active profile weights
+> (for example, only `B3` or `B1 + B3`), `legal-rag-agent` renormalizes the active profile weights
 > over the available blocks so exam generation never fails on partial corpora.
 
 ---
@@ -99,6 +99,6 @@ per question (single correct answer) and identical penalty rules:
 ## 4. Weighted Readiness Index (Progress Analytics)
 
 To reflect true exam impact rather than raw average across unequally weighted blocks,
-`boe-study-agent` computes a **Weighted AGE C1 Readiness Score** (`weighted_readiness_pct`) using
+`legal-rag-agent` computes a **Weighted AGE C1 Readiness Score** (`weighted_readiness_pct`) using
 the active `age_c1_parte1` weights renormalized over blocks with recorded attempts, alongside raw
 per-block and per-law accuracy.

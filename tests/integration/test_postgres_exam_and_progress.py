@@ -10,18 +10,18 @@ from pathlib import Path
 import psycopg
 import pytest
 
-from boe_study_agent.config import Settings
-from boe_study_agent.db.exam_repository import ExamRepository
-from boe_study_agent.db.repository import LegalCorpusRepository
-from boe_study_agent.db.runs_repository import AgentRunsRepository
-from boe_study_agent.db.schema import drop_schema, ensure_schema
-from boe_study_agent.exam.service import ExamStudyService
-from boe_study_agent.graph.checkpointer import CheckpointerManager
-from boe_study_agent.graph.workflow import TutorAgentService
-from boe_study_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
-from boe_study_agent.ingestion.service import IngestionService
-from boe_study_agent.models.base import MockEmbeddingClient, parse_json_defensive
-from boe_study_agent.retrieval.hybrid import HybridRetriever
+from legal_rag_agent.config import Settings
+from legal_rag_agent.db.exam_repository import ExamRepository
+from legal_rag_agent.db.repository import LegalCorpusRepository
+from legal_rag_agent.db.runs_repository import AgentRunsRepository
+from legal_rag_agent.db.schema import drop_schema, ensure_schema
+from legal_rag_agent.exam.service import ExamStudyService
+from legal_rag_agent.graph.checkpointer import CheckpointerManager
+from legal_rag_agent.graph.workflow import TutorAgentService
+from legal_rag_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
+from legal_rag_agent.ingestion.service import IngestionService
+from legal_rag_agent.models.base import MockEmbeddingClient, parse_json_defensive
+from legal_rag_agent.retrieval.hybrid import HybridRetriever
 
 pytestmark = pytest.mark.integration
 

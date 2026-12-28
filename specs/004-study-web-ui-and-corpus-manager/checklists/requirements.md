@@ -2,7 +2,7 @@
 
 **Purpose**: Validate Spec 004 completeness, security, accessibility, and Constitution alignment
 **Created**: 2026-12-16
-**Feature**: [spec.md](file:///d:/DevStuff/boe-study-agent/specs/004-study-web-ui-and-corpus-manager/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

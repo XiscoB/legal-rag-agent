@@ -8,18 +8,18 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from boe_study_agent.api.app import create_app
-from boe_study_agent.api.dependencies import AppContainer
-from boe_study_agent.config import Settings
-from boe_study_agent.db.exam_repository import InMemoryExamRepository
-from boe_study_agent.db.runs_repository import InMemoryRunsRepository
-from boe_study_agent.exam.service import ExamStudyService
-from boe_study_agent.graph.checkpointer import CheckpointerManager
-from boe_study_agent.graph.workflow import TutorAgentService
-from boe_study_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
-from boe_study_agent.ingestion.service import IngestionService
-from boe_study_agent.models.base import MockEmbeddingClient, parse_json_defensive
-from boe_study_agent.schemas import CorpusStats, RetrievalResult
+from legal_rag_agent.api.app import create_app
+from legal_rag_agent.api.dependencies import AppContainer
+from legal_rag_agent.config import Settings
+from legal_rag_agent.db.exam_repository import InMemoryExamRepository
+from legal_rag_agent.db.runs_repository import InMemoryRunsRepository
+from legal_rag_agent.exam.service import ExamStudyService
+from legal_rag_agent.graph.checkpointer import CheckpointerManager
+from legal_rag_agent.graph.workflow import TutorAgentService
+from legal_rag_agent.ingestion.parsers.pymupdf_parser import PyMuPDFParser
+from legal_rag_agent.ingestion.service import IngestionService
+from legal_rag_agent.models.base import MockEmbeddingClient, parse_json_defensive
+from legal_rag_agent.schemas import CorpusStats, RetrievalResult
 
 
 class _MiniCorpusRepo:

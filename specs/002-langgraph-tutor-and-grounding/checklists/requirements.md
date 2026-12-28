@@ -2,7 +2,7 @@
 
 **Purpose**: Validate Spec 002 completeness and alignment with Constitution before implementation
 **Created**: 2026-12-16
-**Feature**: [spec.md](file:///d:/DevStuff/boe-study-agent/specs/002-langgraph-tutor-and-grounding/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

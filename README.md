@@ -1,30 +1,41 @@
-# boe-study-agent
+# legal-rag-agent
 
-[![CI](https://github.com/XiscoB/boe-study-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/XiscoB/boe-study-agent/actions/workflows/ci.yml)
+[![CI](https://github.com/XiscoB/legal-rag-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/XiscoB/legal-rag-agent/actions/workflows/ci.yml)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1c3c3c.svg)](https://github.com/langchain-ai/langgraph)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Stateful **LangGraph** study agent and verifiable Spanish legal RAG assistant built for **AGE C1** (*Cuerpo General Administrativo de la Administración del Estado — Ingreso Libre*) civil service exam preparation, grounded in official **BOE** (*Boletín Oficial del Estado*) and **DOUE** consolidated legislation.
+Stateful **LangGraph** agent for **verifiable legal RAG and adaptive domain assessment**, demonstrated on a demanding real-world statutory corpus: public Spanish consolidated legislation (**BOE** / **DOUE**) and the official **AGE C1** (*Cuerpo General Administrativo*) regulatory blueprint.
 
-Built cleanly from scratch using **Spec-Driven Development** ([GitHub Spec Kit](specs/)) as a practical daily study workbench and an AI Engineering portfolio project showcasing stateful multi-mode **LangGraph** orchestration, PostgreSQL 16 checkpointing, large legal PDF ingestion, hybrid vector + Spanish lexical retrieval, and verifiable automated evaluations.
+Designed from scratch with **Spec-Driven Development** ([GitHub Spec Kit](specs/)) to showcase production-grade AI Engineering patterns for high-stakes compliance and legal knowledge systems: hierarchical statutory chunking, temporal regulatory validity (`vigente = true`), persistent PostgreSQL 16 checkpointing, hybrid vector + lexical RRF retrieval, zero-hallucination citation verification with mandatory abstention, and reproducible automated evaluations.
+
+---
+
+## Why Spanish Statutory Law (BOE / AGE C1) as the Reference Domain?
+
+Generic toy RAG demos break down on real legislation. Spanish consolidated statutes (BOE) and the official INAP AGE C1 domain blueprint enforce hard, measurable engineering constraints:
+
+- **Deep nested hierarchy & multi-hundred-page PDFs:** `Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`, repetitive BOE/DOUE headers/footers, and front Table of Contents pages that pollute naive splitters.
+- **Temporal validity & superseding reforms:** Laws are amended frequently; retrieval must filter out superseded versions (`vigente = false`) while preserving historical auditability.
+- **Strict verifiable grounding:** Legal answers require exact statute + article citations and **mandatory abstention** when the corpus does not support a claim.
+- **Complex domain rules for adaptive assessment:** Official weighted topic distributions across 6 regulatory blocks (B1–B6), negative marking (`-1/3`), and multi-question applied administrative case scenarios (*Supuesto Práctico*, restricted to Blocks II–V). See [docs/age-c1-exam-blueprint.md](docs/age-c1-exam-blueprint.md).
 
 ---
 
 ## Key Capabilities
 
-- **Unified Stateful LangGraph Agent (3 Real Study Modes):**
-  1. **Legal Tutor (`tutor`)**: Multi-turn legal Q&A with PostgreSQL checkpointing (`langgraph-checkpoint-postgres`), automatic follow-up query rewriting, two-layer mandatory abstention (deterministic score gate + semantic sufficiency check), and a cyclical post-generation citation verifier (`verify_citations`) that retries once on invalid IDs or fails closed to abstention.
-  2. **AGE C1 Exam Simulator & Grader (`exam`)**: Supports **Practice** (immediate question-by-question feedback with 4-option distractor explanations), **Weighted Simulacro** (official INAP Part 1 split: 40 legal B1–B5 + 30 IT B6, configurable `-1/3` penalty, `0` blank, dual `/50` cutoff and `/10` scoring), and **Supuesto Práctico** (generates a realistic Spanish ministerial administrative case narrative restricted to Blocks II–V plus chained applied questions verified against exact BOE chunks). See [docs/age-c1-exam-blueprint.md](docs/age-c1-exam-blueprint.md).
-  3. **Persistent Study Progress & Weak-Spot Review (`review`)**: Tracks accuracy and Laplace-smoothed mastery per `(law_code, article)` in PostgreSQL, computes an INAP-weighted AGE C1 readiness index, and generates targeted reinforcement quizzes from active (`vigente = true`) chunks of the candidate's weakest articles.
-- **Large Legal PDF Ingestion Pipeline (Audited on 39 Real PDFs / 3,007 Pages):**
-  - Pluggable `DocumentParser` interface: fast CPU-friendly **PyMuPDF** (`pymupdf`) by default, with optional lazy-loaded **Docling** (`uv sync --extra docling`) for scanned PDFs or dense tables.
-  - Cleans repetitive BOE/DOUE running headers & footers and strips front Table of Contents (`ÍNDICE` / `Sumario`) entries before chunking.
-  - Spanish legal hierarchy chunker (`Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`) with oversized-article paragraph splitting and structured fallback for `alcance.txt` syllabus scope guides (`source_type = "syllabus_scope"`) and private notes (`source_type = "private_notes"`).
-  - Strict **SHA-256 idempotency**, **multi-block tagging (`blocks TEXT[]`)** so shared laws (e.g., Ley 40/2015 in both B1 and B3) are embedded once, atomic **regulatory validity superseding (`vigente = true -> false`)**, batched embeddings, and persistent job progress tracking (`ingestion_jobs`).
+- **Unified Stateful LangGraph Agent (3 Orchestrated Modes):**
+  1. **Verifiable Legal Tutor (`tutor`)**: Multi-turn legal Q&A with PostgreSQL checkpointing (`langgraph-checkpoint-postgres`), automatic follow-up query rewriting, two-layer mandatory abstention (deterministic score gate + semantic sufficiency check), and a cyclical post-generation citation verifier (`verify_citations`) that retries once on invalid chunk IDs or fails closed to abstention.
+  2. **Adaptive Assessment & Case Simulator (`exam`)**: Supports **Practice** (immediate question-by-question grading with 4-option distractor rationales), **Weighted Simulacro** (official INAP Part 1 distribution: 40 legal B1–B5 + 30 IT B6, configurable `-1/3` penalty, `0` blank, dual `/50` cutoff and `/10` scoring), and **Supuesto Práctico** (generates an applied ministerial administrative case narrative restricted to Blocks II–V plus chained questions verified against exact statutory chunks).
+  3. **Persistent Mastery Tracking & Weak-Spot Review (`review`)**: Tracks accuracy and Laplace-smoothed mastery per `(law_code, article)` in PostgreSQL, computes a weighted domain readiness index, and generates targeted reinforcement sessions from active (`vigente = true`) chunks of the user's lowest-mastery articles.
+- **Large Legal PDF Ingestion Pipeline (Benchmarked on 39 Real PDFs / 3,007 Pages):**
+  - Pluggable `DocumentParser` interface: fast CPU-friendly **PyMuPDF** (`pymupdf`) by default, with optional lazy-loaded **Docling** (`uv sync --extra docling`) for scanned PDFs or complex tables.
+  - Cleans repetitive BOE/DOUE running headers & footers and strips front Table of Contents (`ÍNDICE` / `Sumario`) pages before chunking.
+  - Spanish legal hierarchy chunker (`Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`) with oversized-article paragraph splitting and structured fallbacks for syllabus scope guides (`source_type = "syllabus_scope"`) and user notes (`source_type = "private_notes"`).
+  - Strict **SHA-256 idempotency**, **multi-block tagging (`blocks TEXT[]`)** so cross-cutting laws (e.g., Ley 40/2015 in both B1 and B3) are embedded once, atomic **regulatory validity superseding (`vigente = true -> false`)**, batched embeddings, and persistent job progress tracking (`ingestion_jobs`).
 - **Verifiable Hybrid Legal RAG:** PostgreSQL 16 + `pgvector` (HNSW cosine) + accent-insensitive Spanish full-text search (`public.boe_unaccent` + GIN `tsvector` with weighted `citation_label`/`hierarchy_path`) fused with **Reciprocal Rank Fusion (RRF)** and filtered `WHERE vigente = true` by default.
 - **100% Local-First & Adaptive Model Portability:** Runs free locally with **Ollama** (`bge-m3` + `qwen2.5:7b-instruct`), or points via server-side `.env` variables to any LAN server (`Ollama`, `llama.cpp`, `vLLM`) or OpenAI-compatible cloud API — with adaptive HTTP 400 fallback when strict/reasoning models reject `temperature` or `response_format`.
-- **Zero-Build Study Web UI:** Served directly by **FastAPI** at `GET /`, light/dark theme (`color-scheme: light dark` + `light-dark()`), zero Node/npm build step, zero `innerHTML` DOM sinks, and zero browser-side API key inputs.
+- **Zero-Build Web UI:** Served directly by **FastAPI** at `GET /`, light/dark theme (`color-scheme: light dark` + `light-dark()`), zero Node/npm build step, zero `innerHTML` DOM sinks, and zero browser-side API key inputs.
 
 ---
 
@@ -89,7 +100,7 @@ Measured directly by running `uv run python -m evals.run_evals` against PostgreS
 ### 1. Prerequisites
 
 - Python **3.12** managed with [`uv`](https://docs.astral.sh/uv/)
-- **Docker** (PostgreSQL 16 + `pgvector` runs on host port **`5435`** to avoid collisions with local Postgres on `5432`/`5433`/`5434`)
+- **Docker** (PostgreSQL 16 + `pgvector` runs on host port **`5435`** to avoid collisions with default local Postgres instances)
 - **Ollama** running locally with:
   ```bash
   ollama pull bge-m3
@@ -102,38 +113,38 @@ Measured directly by running `uv run python -m evals.run_evals` against PostgreS
 uv sync --python 3.12
 cp .env.example .env
 docker compose up -d
-uv run boe-agent init-db
+uv run legal-rag-agent init-db
 ```
 
 *(Optional OCR/complex table parser extra: `uv sync --python 3.12 --extra docling` and set `PDF_PARSER_BACKEND=docling` in `.env`.)*
 
-### 3. Place Your Official BOE PDFs & Private Notes (Copyright Hygiene)
+### 3. Corpus Layout & Copyright Hygiene
 
-To keep the public repository lightweight and strictly copyright-compliant, large PDFs and third-party academy notes are **gitignored**:
+To keep the public repository lightweight and strictly copyright-compliant, large PDFs and third-party materials are **gitignored**:
 
-- **`data/boe_pdfs/`** — Download official consolidated BOE PDFs from [boe.es](https://www.boe.es/) (optionally organized by AGE C1 block folders like `1. B1 - Constitución Española/`, `5. B3 - Procedimiento (39 + 40)/`, plus optional `alcance.txt` scope guides) and drop them here. See [data/boe_pdfs/README.md](data/boe_pdfs/README.md).
-- **`user_docs/`** — Drop any private or copyrighted academy study notes here for local-only ingestion (`source_type = "private_notes"`). Never tracked by git. See [user_docs/README.md](user_docs/README.md).
-- **`sample_docs/`** — Small official public BOE excerpts committed for reproducible tests, CI, and `evals/`.
+- **`sample_docs/`** — Small official public BOE excerpts (~10 KB) committed for reproducible offline/integration tests, GitHub Actions CI, and `evals/`.
+- **`data/boe_pdfs/`** — Drop downloaded official consolidated BOE PDFs from [boe.es](https://www.boe.es/) here (optionally organized by domain block folders like `1. B1 - Constitución Española/`, `5. B3 - Procedimiento (39 + 40)/`, plus optional `alcance.txt` scope guides). See [data/boe_pdfs/README.md](data/boe_pdfs/README.md).
+- **`user_docs/`** — Drop any private or proprietary notes here for local-only ingestion (`source_type = "private_notes"`). Never tracked by git. See [user_docs/README.md](user_docs/README.md).
 
 ### 4. Ingest & Launch the Web UI
 
 ```bash
-# Ingest your local BOE folder (or start with `sample_docs`)
-uv run boe-agent ingest data/boe_pdfs
+# Ingest the included public BOE sample corpus (or your own `data/boe_pdfs` folder)
+uv run legal-rag-agent ingest sample_docs
 
-# Launch FastAPI + zero-build Spanish Web UI on http://127.0.0.1:8000
-uv run boe-agent serve --port 8000
+# Launch FastAPI + zero-build Web UI on http://127.0.0.1:8000
+uv run legal-rag-agent serve --port 8000
 ```
 
 ### 5. Useful CLI Commands
 
 ```bash
-uv run boe-agent stats
-uv run boe-agent search "plazo recurso de alzada acto expreso" --block B3
-uv run boe-agent ask "¿Cuál es el plazo para interponer el recurso de alzada?" --block B3 --thread study-1 --show-trace
-uv run boe-agent exam --mode supuesto_practico --questions 3 --difficulty medio --show-trace
-uv run boe-agent progress
-uv run boe-agent inspect-pdf "data/boe_pdfs/5. B3 - Procedimiento (39 + 40)/BOE-A-2015-10565-consolidado.pdf"
+uv run legal-rag-agent stats
+uv run legal-rag-agent search "plazo recurso de alzada acto expreso" --block B3
+uv run legal-rag-agent ask "¿Cuál es el plazo para interponer el recurso de alzada?" --block B3 --thread session-1 --show-trace
+uv run legal-rag-agent exam --mode supuesto_practico --questions 3 --difficulty medio --show-trace
+uv run legal-rag-agent progress
+uv run legal-rag-agent inspect-pdf "sample_docs/5. B3 - Procedimiento (39 + 40)/ley_39_2015_extracto.txt"
 ```
 
 ---

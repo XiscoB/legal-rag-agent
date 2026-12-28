@@ -3,9 +3,9 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "boe-study-agent"
+name = "legal-rag-agent"
 version = "0.1.0"
-description = "Stateful LangGraph study agent for Spanish AGE C1 civil service exams grounded in official BOE legislation."
+description = "Stateful LangGraph legal RAG and adaptive assessment agent, demonstrated on public Spanish statutory law (BOE)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"
@@ -35,7 +35,7 @@ docling = [
 ]
 
 [project.scripts]
-boe-agent = "boe_study_agent.cli:main"
+legal-rag-agent = "legal_rag_agent.cli:main"
 
 [dependency-groups]
 dev = [
@@ -45,7 +45,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/boe_study_agent"]
+packages = ["src/legal_rag_agent"]
 
 [tool.ruff]
 target-version = "py312"

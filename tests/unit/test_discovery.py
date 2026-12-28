@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from boe_study_agent.ingestion.discovery import (
+from legal_rag_agent.ingestion.discovery import (
     classify_source_type,
     discover_files,
     infer_blocks_from_path,
