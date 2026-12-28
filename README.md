@@ -1,41 +1,36 @@
 # legal-rag-agent
 
 [![CI](https://github.com/XiscoB/legal-rag-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/XiscoB/legal-rag-agent/actions/workflows/ci.yml)
-[![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
+[![Python 3.12](https://img.shields.io/badge/python-3.12-3776ab.svg)](https://www.python.org/downloads/release/python-3120/)
 [![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1c3c3c.svg)](https://github.com/langchain-ai/langgraph)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![FastAPI](https://img.shields.io/badge/API-FastAPI-009688.svg)](https://fastapi.tiangolo.com/)
+[![PostgreSQL 16 + pgvector](https://img.shields.io/badge/Postgres%2016-pgvector%20%2B%20FTS-336791.svg)](https://github.com/pgvector/pgvector)
+[![License: MIT](https://img.shields.io/badge/license-MIT-22c55e.svg)](LICENSE)
 
-Stateful **LangGraph** agent for **verifiable legal RAG and adaptive domain assessment**, demonstrated on a demanding real-world statutory corpus: public Spanish consolidated legislation (**BOE** / **DOUE**) and the official **AGE C1** (*Cuerpo General Administrativo*) regulatory blueprint.
+**Stateful LangGraph agent for verifiable legal RAG and adaptive domain assessment**, demonstrated on a demanding real-world statutory corpus: public Spanish consolidated legislation (**BOE** / **DOUE**) and the official **AGE C1** (*Cuerpo General Administrativo*) regulatory blueprint.
 
-Designed from scratch with **Spec-Driven Development** ([GitHub Spec Kit](specs/)) to showcase production-grade AI Engineering patterns for high-stakes compliance and legal knowledge systems: hierarchical statutory chunking, temporal regulatory validity (`vigente = true`), persistent PostgreSQL 16 checkpointing, hybrid vector + lexical RRF retrieval, zero-hallucination citation verification with mandatory abstention, and reproducible automated evaluations.
-
----
-
-## Why Spanish Statutory Law (BOE / AGE C1) as the Reference Domain?
-
-Generic toy RAG demos break down on real legislation. Spanish consolidated statutes (BOE) and the official INAP AGE C1 domain blueprint enforce hard, measurable engineering constraints:
-
-- **Deep nested hierarchy & multi-hundred-page PDFs:** `Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`, repetitive BOE/DOUE headers/footers, and front Table of Contents pages that pollute naive splitters.
-- **Temporal validity & superseding reforms:** Laws are amended frequently; retrieval must filter out superseded versions (`vigente = false`) while preserving historical auditability.
-- **Strict verifiable grounding:** Legal answers require exact statute + article citations and **mandatory abstention** when the corpus does not support a claim.
-- **Complex domain rules for adaptive assessment:** Official weighted topic distributions across 6 regulatory blocks (B1–B6), negative marking (`-1/3`), and multi-question applied administrative case scenarios (*Supuesto Práctico*, restricted to Blocks II–V). See [docs/age-c1-exam-blueprint.md](docs/age-c1-exam-blueprint.md).
+Built from scratch with **Spec-Driven Development** ([GitHub Spec Kit](specs/)) to showcase production-grade AI Engineering patterns for high-stakes compliance and legal knowledge systems: hierarchical statutory chunking, temporal regulatory validity (`vigente = true`), persistent PostgreSQL 16 checkpointing, hybrid vector + lexical RRF retrieval, zero-hallucination citation verification with mandatory abstention, and reproducible automated evaluations.
 
 ---
 
-## Key Capabilities
+## Engineering Highlights (At a Glance)
 
-- **Unified Stateful LangGraph Agent (3 Orchestrated Modes):**
-  1. **Verifiable Legal Tutor (`tutor`)**: Multi-turn legal Q&A with PostgreSQL checkpointing (`langgraph-checkpoint-postgres`), automatic follow-up query rewriting, two-layer mandatory abstention (deterministic score gate + semantic sufficiency check), and a cyclical post-generation citation verifier (`verify_citations`) that retries once on invalid chunk IDs or fails closed to abstention.
-  2. **Adaptive Assessment & Case Simulator (`exam`)**: Supports **Practice** (immediate question-by-question grading with 4-option distractor rationales), **Weighted Simulacro** (official INAP Part 1 distribution: 40 legal B1–B5 + 30 IT B6, configurable `-1/3` penalty, `0` blank, dual `/50` cutoff and `/10` scoring), and **Supuesto Práctico** (generates an applied ministerial administrative case narrative restricted to Blocks II–V plus chained questions verified against exact statutory chunks).
-  3. **Persistent Mastery Tracking & Weak-Spot Review (`review`)**: Tracks accuracy and Laplace-smoothed mastery per `(law_code, article)` in PostgreSQL, computes a weighted domain readiness index, and generates targeted reinforcement sessions from active (`vigente = true`) chunks of the user's lowest-mastery articles.
-- **Large Legal PDF Ingestion Pipeline (Benchmarked on 39 Real PDFs / 3,007 Pages):**
-  - Pluggable `DocumentParser` interface: fast CPU-friendly **PyMuPDF** (`pymupdf`) by default, with optional lazy-loaded **Docling** (`uv sync --extra docling`) for scanned PDFs or complex tables.
-  - Cleans repetitive BOE/DOUE running headers & footers and strips front Table of Contents (`ÍNDICE` / `Sumario`) pages before chunking.
-  - Spanish legal hierarchy chunker (`Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`) with oversized-article paragraph splitting and structured fallbacks for syllabus scope guides (`source_type = "syllabus_scope"`) and user notes (`source_type = "private_notes"`).
-  - Strict **SHA-256 idempotency**, **multi-block tagging (`blocks TEXT[]`)** so cross-cutting laws (e.g., Ley 40/2015 in both B1 and B3) are embedded once, atomic **regulatory validity superseding (`vigente = true -> false`)**, batched embeddings, and persistent job progress tracking (`ingestion_jobs`).
-- **Verifiable Hybrid Legal RAG:** PostgreSQL 16 + `pgvector` (HNSW cosine) + accent-insensitive Spanish full-text search (`public.boe_unaccent` + GIN `tsvector` with weighted `citation_label`/`hierarchy_path`) fused with **Reciprocal Rank Fusion (RRF)** and filtered `WHERE vigente = true` by default.
-- **100% Local-First & Adaptive Model Portability:** Runs free locally with **Ollama** (`bge-m3` + `qwen2.5:7b-instruct`), or points via server-side `.env` variables to any LAN server (`Ollama`, `llama.cpp`, `vLLM`) or OpenAI-compatible cloud API — with adaptive HTTP 400 fallback when strict/reasoning models reject `temperature` or `response_format`.
-- **Zero-Build Web UI:** Served directly by **FastAPI** at `GET /`, light/dark theme (`color-scheme: light dark` + `light-dark()`), zero Node/npm build step, zero `innerHTML` DOM sinks, and zero browser-side API key inputs.
+- **Stateful Multi-Mode LangGraph Orchestration:** Single unified `StateGraph` (`tutor`, `exam`, `review`) backed by `langgraph-checkpoint-postgres` for persistent multi-turn threads and per-node execution telemetry (`agent_runs`).
+- **Zero-Hallucination Grounding Gate:** Two-layer abstention (deterministic vector/RRF threshold + semantic check) plus a cyclical `verify_citations` node that retries once on invalid chunk IDs and fails closed to abstention (`0%` fabricated citations in evals).
+- **Hybrid Legal Retrieval in PostgreSQL 16:** Combines `pgvector` HNSW cosine similarity with accent-insensitive Spanish full-text search (`public.boe_unaccent` + GIN `tsvector`), fused via **Reciprocal Rank Fusion (RRF)** and scoped to `vigente = true`.
+- **Real Statutory PDF Ingestion (Benchmarked on 39 PDFs / 3,007 Pages):** Pluggable `PyMuPDF` / optional `Docling` parsers, BOE/DOUE header/footer & `ÍNDICE` stripping, Spanish legal hierarchy chunking, SHA-256 idempotency, multi-block deduplication (`blocks TEXT[]`), and atomic validity superseding.
+- **Reproducible Automated Evals & Live Postgres CI:** Real local evaluation run achieving **`100%` Recall@1, `100%` Recall@5, `1.0` MRR, `0%` fabricated citations, and `100%` abstention accuracy**, plus GitHub Actions running both offline contract/security suites and live `pgvector/pgvector:pg16` integration tests.
+- **100% Local-First, Cloud-Portable & Zero-Build UI:** Runs free with local **Ollama** (`bge-m3` + `qwen2.5:7b-instruct`) or switches via server-side `.env` to any LAN/cloud OpenAI-compatible API with adaptive HTTP 400 fallback; FastAPI serves a responsive light/dark Web UI with zero Node build step, zero `innerHTML`, and zero browser-side API keys.
+
+---
+
+## Web UI Preview (Dark & Light Modes)
+
+### 1. Verifiable Legal Tutor with BOE Citation Proof & 7-Node LangGraph Trace Inspector
+![Verifiable Legal Tutor in Dark Mode showing BOE citation hierarchy, RRF/vector scores, and 7-node LangGraph trace inspector](docs/screenshots/tutor-verified-trace.png)
+
+### 2. Adaptive Assessment & Applied Case Simulator (*Supuesto Práctico*)
+![Adaptive Exam Simulator in Light Mode showing an applied ministerial case study, weighted domain profile, and verified questions](docs/screenshots/exam-supuesto-practico.png)
 
 ---
 
@@ -77,6 +72,17 @@ All LangGraph node transitions, per-node millisecond timings, retrieval scores (
 
 ---
 
+## Why Spanish Statutory Law (BOE / AGE C1) as the Reference Domain?
+
+Generic toy RAG demos break down on real legislation. Spanish consolidated statutes (BOE) and the official INAP AGE C1 domain blueprint enforce hard, measurable engineering constraints:
+
+- **Deep nested hierarchy & multi-hundred-page PDFs:** `Libro > Título > Capítulo > Sección > Artículo > Disposición > Anexo`, repetitive BOE/DOUE running headers/footers, and front Table of Contents pages (`ÍNDICE` / `Sumario`) that corrupt naive splitters.
+- **Temporal validity & superseding reforms:** Laws are amended frequently; ingestion atomically marks superseded versions `vigente = false` while retrieval filters `WHERE vigente = true` by default and preserves historical auditability.
+- **Strict verifiable grounding:** Legal responses require exact statute + article citations and **mandatory abstention** when the indexed corpus does not support a claim.
+- **Complex domain rules for adaptive assessment:** Official weighted topic distributions across 6 regulatory blocks (B1–B6), configurable negative marking (`-1/3`), Laplace-smoothed per-article mastery tracking, and multi-question applied administrative case scenarios (*Supuesto Práctico*, restricted to Blocks II–V). See [docs/age-c1-exam-blueprint.md](docs/age-c1-exam-blueprint.md).
+
+---
+
 ## Automated Evaluation Results (Real Local Run)
 
 Measured directly by running `uv run python -m evals.run_evals` against PostgreSQL 16 + `pgvector` and local **Ollama (`bge-m3` + `qwen2.5:7b-instruct`)** over the committed Spanish BOE golden dataset ([evals/golden_dataset.json](evals/golden_dataset.json), 16 cases across CE 1978, Ley 39/2015, Ley 40/2015, off-topic queries, and unloaded Spanish laws). Full machine-readable report: [evals/results/latest_eval.json](evals/results/latest_eval.json).
@@ -92,6 +98,18 @@ Measured directly by running `uv run python -m evals.run_evals` against PostgreS
 | **Abstention Accuracy** | **100.0%** (`5/5`) | 2 off-topic + 3 unloaded laws (LCSP, TREBEP, LGP) |
 | **Practice MCQ Verification** | **3/3 verified** | 4 distinct options + per-option rationale + `chunk_id` |
 | **Supuesto Práctico Verification** | **2/2 verified** | Ministerial narrative generated; `B1`/`B6` excluded |
+
+---
+
+## REST API Surface (FastAPI v1)
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /` · `GET /api/v1/health` · `GET /api/v1/graph/mermaid` | Zero-build Web UI, redacted runtime health, and live LangGraph Mermaid topology |
+| `POST /api/v1/tutor/chat` · `GET /api/v1/threads/{thread_id}/history` | Stateful multi-turn Legal Tutor with verified citations, trace, and Postgres history |
+| `POST /api/v1/exam/sessions` · `POST /api/v1/exam/sessions/{id}/answer` · `.../submit` | Practice, Weighted Simulacro, and *Supuesto Práctico* generation with `409` double-answer guard & INAP grading |
+| `GET /api/v1/progress/summary` · `POST /api/v1/review/session` | Per-block readiness index, Laplace-smoothed weak articles, and targeted review sessions |
+| `GET /api/v1/corpus/documents` · `POST /api/v1/corpus/upload` · `POST /api/v1/corpus/ingest` | Corpus browser, safe upload validation (50 MB / path-traversal guard), and background ingestion jobs |
 
 ---
 
