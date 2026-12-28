@@ -315,13 +315,32 @@ def build_study_agent_graph(
                     },
                 ),
             }
-        except (ModelClientError, Exception) as exc:
+        except ModelClientError as exc:
+            return {
+                "draft_answer": "",
+                "cited_chunk_ids": [],
+                "study_tip": None,
+                # Do not trigger a citation self-correction loop on transport/timeout failures.
+                "llm_abstain_requested": True,
+                "llm_abstention_reason": (
+                    f"Error de comunicación o tiempo de espera del modelo: {exc}"
+                ),
+                "trace_steps": _append_trace(
+                    state,
+                    node="generate_tutor_answer",
+                    started=started,
+                    status="error",
+                    summary=f"Model transport error on attempt {retry_count + 1}: {exc}",
+                    metadata={"attempt": retry_count + 1, "error": str(exc)},
+                ),
+            }
+        except Exception as exc:
             return {
                 "draft_answer": "",
                 "cited_chunk_ids": [],
                 "study_tip": None,
                 "llm_abstain_requested": False,
-                "llm_abstention_reason": f"Error al parsear o generar respuesta del modelo: {exc}",
+                "llm_abstention_reason": f"Error al parsear respuesta del modelo: {exc}",
                 "trace_steps": _append_trace(
                     state,
                     node="generate_tutor_answer",

@@ -46,6 +46,12 @@ class Settings(BaseSettings):
         default=0.1,
         alias="LLM_TEMPERATURE",
     )
+    llm_num_ctx: int = Field(
+        default=8192,
+        ge=1024,
+        le=131072,
+        alias="LLM_NUM_CTX",
+    )
     llm_timeout_seconds: float = Field(
         default=120.0,
         alias="LLM_TIMEOUT_SECONDS",
@@ -104,7 +110,7 @@ class Settings(BaseSettings):
     )
 
     # Retrieval & Exam Defaults
-    rag_top_k: int = Field(default=8, ge=1, le=50, alias="RAG_TOP_K")
+    rag_top_k: int = Field(default=6, ge=1, le=50, alias="RAG_TOP_K")
     rag_rrf_k: int = Field(default=60, ge=1, le=500, alias="RAG_RRF_K")
     rag_min_evidence_score: float = Field(
         default=0.015,

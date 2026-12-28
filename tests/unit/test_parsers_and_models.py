@@ -12,7 +12,7 @@ import pytest
 from legal_rag_agent.ingestion.parsers.base import EmptyDocumentError, ParserUnavailableError
 from legal_rag_agent.ingestion.parsers.factory import create_parser
 from legal_rag_agent.models.base import MockEmbeddingClient, ModelClientError
-from legal_rag_agent.models.chat import OpenAICompatChatClient
+from legal_rag_agent.models.chat import OllamaChatClient, OpenAICompatChatClient
 from legal_rag_agent.models.embeddings import OllamaEmbeddingClient
 from legal_rag_agent.retrieval.rrf import fuse_rrf
 from legal_rag_agent.schemas import RetrievalResult
@@ -182,3 +182,63 @@ def test_mock_embedding_client_is_deterministic_and_batched() -> None:
     v2 = embedder.embed_query("recurso de alzada")
     assert v1 == v2
     assert len(v1) == 32
+
+
+def test_ollama_chat_client_sends_num_ctx_and_fails_fast_on_timeout() -> None:
+    seen_urls: list[str] = []
+    seen_payloads: list[dict[str, object]] = []
+
+    def ok_handler(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(str(request.url))
+        seen_payloads.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json={"message": {"content": '{"answer": "Tres meses"}'}})
+
+    with httpx.Client(transport=httpx.MockTransport(ok_handler)) as http_client:
+        chat = OllamaChatClient(
+            base_url="http://localhost:11434/v1",
+            model="qwen2.5:7b-instruct",
+            num_ctx=8192,
+            temperature=0.1,
+            client=http_client,
+        )
+        res = chat.generate_json([{"role": "user", "content": "hola"}])
+        assert res == {"answer": "Tres meses"}
+        assert seen_urls == ["http://localhost:11434/api/chat"]
+        assert seen_payloads[0]["format"] == "json"
+        assert seen_payloads[0]["options"] == {"num_ctx": 8192, "temperature": 0.1}
+
+    timeout_attempts = 0
+
+    def timeout_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal timeout_attempts
+        timeout_attempts += 1
+        raise httpx.ReadTimeout("timed out")
+
+    with httpx.Client(transport=httpx.MockTransport(timeout_handler)) as http_client:
+        chat_t = OllamaChatClient(
+            base_url="http://localhost:11434",
+            model="qwen2.5:7b-instruct",
+            max_retries=3,
+            client=http_client,
+        )
+        with pytest.raises(ModelClientError, match="timed out"):
+            chat_t.generate_json([{"role": "user", "content": "hola"}])
+        assert timeout_attempts == 1
+
+    openai_attempts = 0
+
+    def openai_timeout_handler(_request: httpx.Request) -> httpx.Response:
+        nonlocal openai_attempts
+        openai_attempts += 1
+        raise httpx.ReadTimeout("timed out")
+
+    with httpx.Client(transport=httpx.MockTransport(openai_timeout_handler)) as http_client:
+        oa = OpenAICompatChatClient(
+            base_url="https://api.example.com/v1",
+            model="test-model",
+            max_retries=3,
+            client=http_client,
+        )
+        with pytest.raises(ModelClientError, match="timed out"):
+            oa.generate_json([{"role": "user", "content": "hola"}])
+        assert openai_attempts == 1

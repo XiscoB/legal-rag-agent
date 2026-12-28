@@ -9,7 +9,7 @@ from legal_rag_agent.config import Settings
 from legal_rag_agent.db.runs_repository import InMemoryRunsRepository
 from legal_rag_agent.graph.checkpointer import CheckpointerManager
 from legal_rag_agent.graph.workflow import TutorAgentService
-from legal_rag_agent.models.base import parse_json_defensive
+from legal_rag_agent.models.base import ModelClientError, parse_json_defensive
 from legal_rag_agent.schemas import RetrievalResult, SourceType
 
 
@@ -248,3 +248,31 @@ def test_empty_corpus_abstains_without_calling_llm() -> None:
         "abstain",
         "finalize_turn",
     ]
+
+
+def test_model_transport_error_fails_fast_without_citation_retry_loop() -> None:
+    class _TimeoutChatClient(_ScriptedChatClient):
+        def generate_text(
+            self,
+            messages: Sequence[dict[str, str]],
+            *,
+            json_mode: bool = False,
+        ) -> str:
+            self.calls.append([dict(m) for m in messages])
+            raise ModelClientError("Ollama chat request timed out after 120s")
+
+    retriever = _StaticRetriever([_art122_hit()])
+    chat = _TimeoutChatClient([])
+    tutor = TutorAgentService(
+        retriever=retriever,
+        chat_client=chat,
+        runs_store=InMemoryRunsRepository(),
+        settings=_offline_settings(),
+        checkpointer=CheckpointerManager.create_memory().saver,
+    )
+
+    run = tutor.ask("¿Plazo recurso de alzada?")
+    assert run.abstained is True
+    assert run.retry_count == 0
+    assert len(chat.calls) == 1
+    assert [s.node for s in run.trace].count("generate_tutor_answer") == 1

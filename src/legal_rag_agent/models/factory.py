@@ -11,7 +11,7 @@ from legal_rag_agent.models.base import (
     MockChatClient,
     MockEmbeddingClient,
 )
-from legal_rag_agent.models.chat import OpenAICompatChatClient
+from legal_rag_agent.models.chat import OllamaChatClient, OpenAICompatChatClient
 from legal_rag_agent.models.embeddings import OllamaEmbeddingClient, OpenAICompatEmbeddingClient
 
 
@@ -52,6 +52,14 @@ def create_chat_client(
     """Build the configured adaptive chat model client (local Ollama `qwen2.5:7b-instruct`)."""
     if force_mock or settings.llm_provider == "mock":
         return MockChatClient()
+    if settings.llm_provider == "ollama":
+        return OllamaChatClient(
+            base_url=settings.llm_base_url,
+            model=settings.llm_model,
+            temperature=settings.llm_temperature,
+            num_ctx=settings.llm_num_ctx,
+            timeout_seconds=settings.llm_timeout_seconds,
+        )
     return OpenAICompatChatClient(
         base_url=settings.llm_base_url,
         model=settings.llm_model,

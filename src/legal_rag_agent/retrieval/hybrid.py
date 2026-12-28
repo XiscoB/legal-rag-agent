@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import psycopg
@@ -11,6 +12,15 @@ from psycopg.rows import dict_row
 from legal_rag_agent.models.base import EmbeddingClient
 from legal_rag_agent.retrieval.rrf import fuse_rrf
 from legal_rag_agent.schemas import RetrievalResult, SourceType
+
+_EXPLICIT_ARTICLE_RE = re.compile(
+    r"\bart(?:[íi]culo|\.)\s*(\d+(?:\s*(?:bis|ter|quater|quinquies))?)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_LAW_RE = re.compile(
+    r"\b(?:ley(?:\s+org[áa]nica)?|real\s+decreto(?:\s+legislativo)?|rdl?|lo)\s+(\d+/\d{4})\b",
+    re.IGNORECASE,
+)
 
 
 class HybridRetriever:
@@ -159,8 +169,13 @@ class HybridRetriever:
         limit: int,
     ) -> list[RetrievalResult]:
         extra_and = "AND" if where_sql else "WHERE"
-        # Use websearch_to_tsquery with OR-fallback plainto_tsquery over unaccented Spanish terms
-        sql = f"""
+        art_match = _EXPLICIT_ARTICLE_RE.search(query)
+        law_match = _EXPLICIT_LAW_RE.search(query)
+        target_article = art_match.group(1).strip().lower() if art_match else None
+        target_law_pattern = f"%{law_match.group(1).strip()}%" if law_match else None
+
+        # 1) Strict AND query first (sharp precision for concise queries)
+        strict_sql = f"""
             WITH q AS (
                 SELECT
                     websearch_to_tsquery('spanish', public.boe_unaccent(%s)) AS wq,
@@ -185,7 +200,18 @@ class HybridRetriever:
                 c.page_end,
                 c.content,
                 d.vigente,
-                ts_rank_cd(c.tsv, eff.tsq) AS lexical_score
+                (
+                    ts_rank_cd(c.tsv, eff.tsq, 32)
+                    + CASE
+                        WHEN %s::text IS NOT NULL
+                         AND lower(COALESCE(c.article_number, '')) = %s::text
+                        THEN 1.0 ELSE 0.0
+                      END
+                    + CASE
+                        WHEN %s::text IS NOT NULL AND c.citation_label ILIKE %s::text
+                        THEN 0.75 ELSE 0.0
+                      END
+                ) AS lexical_score
             FROM legal_chunks c
             JOIN legal_documents d ON d.id = c.document_id
             CROSS JOIN eff
@@ -195,12 +221,98 @@ class HybridRetriever:
             ORDER BY lexical_score DESC, c.id ASC
             LIMIT %s;
         """
-        params = [query, query, *filter_params, limit]
-        cur.execute(sql, params)
-        return [
+        strict_params = [
+            query,
+            query,
+            target_article,
+            target_article,
+            target_law_pattern,
+            target_law_pattern,
+            *filter_params,
+            limit,
+        ]
+        cur.execute(strict_sql, strict_params)
+        hits = [
             self._row_to_result(row, vector_score=0.0, lexical_score=float(row["lexical_score"]))
             for row in cur.fetchall()
         ]
+
+        # 2) Length-normalized OR fallback for long natural-language / exam-style questions
+        if len(hits) < max(3, limit // 4):
+            or_sql = f"""
+                WITH base AS (
+                    SELECT plainto_tsquery('spanish', public.boe_unaccent(%s))::text AS raw_tsq
+                ),
+                eff AS (
+                    SELECT CASE
+                        WHEN raw_tsq IS NOT NULL AND raw_tsq <> ''
+                        THEN replace(raw_tsq, ' & ', ' | ')::tsquery
+                        ELSE NULL
+                    END AS tsq
+                    FROM base
+                )
+                SELECT
+                    c.id AS chunk_id,
+                    c.document_id,
+                    d.law_code,
+                    d.title AS law_title,
+                    c.unit_type,
+                    c.article_number,
+                    c.citation_label,
+                    c.hierarchy_path,
+                    d.source_type,
+                    d.blocks,
+                    c.page_start,
+                    c.page_end,
+                    c.content,
+                    d.vigente,
+                    (
+                        ts_rank_cd(c.tsv, eff.tsq, 32)
+                        + CASE
+                            WHEN %s::text IS NOT NULL
+                             AND lower(COALESCE(c.article_number, '')) = %s::text
+                            THEN 1.0 ELSE 0.0
+                          END
+                        + CASE
+                            WHEN %s::text IS NOT NULL AND c.citation_label ILIKE %s::text
+                            THEN 0.75 ELSE 0.0
+                          END
+                    ) AS lexical_score
+                FROM legal_chunks c
+                JOIN legal_documents d ON d.id = c.document_id
+                CROSS JOIN eff
+                {where_sql}
+                {extra_and} eff.tsq IS NOT NULL
+                AND c.tsv @@ eff.tsq
+                ORDER BY lexical_score DESC, c.id ASC
+                LIMIT %s;
+            """
+            or_params = [
+                query,
+                target_article,
+                target_article,
+                target_law_pattern,
+                target_law_pattern,
+                *filter_params,
+                limit,
+            ]
+            cur.execute(or_sql, or_params)
+            seen_ids = {h.chunk_id for h in hits}
+            for row in cur.fetchall():
+                cid = int(row["chunk_id"])
+                if cid not in seen_ids:
+                    hits.append(
+                        self._row_to_result(
+                            row,
+                            vector_score=0.0,
+                            lexical_score=float(row["lexical_score"]),
+                        )
+                    )
+                    seen_ids.add(cid)
+                    if len(hits) >= limit:
+                        break
+
+        return hits
 
     @staticmethod
     def _row_to_result(
