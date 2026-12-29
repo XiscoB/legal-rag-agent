@@ -5,13 +5,17 @@ from __future__ import annotations
 from legal_rag_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
+    detect_primary_law_mention,
     extract_explicit_law_mentions,
     extract_legal_cross_references,
     extract_missing_part_one_articles,
+    resolve_law_code_in_catalog,
     sanitize_study_tip,
     verify_and_enrich_citations,
 )
 from legal_rag_agent.retrieval.hybrid import HybridRetriever
+from legal_rag_agent.retrieval.rrf import extract_query_phrases, rerank_legal_candidates
+from legal_rag_agent.schemas import RetrievalResult
 
 
 def _sample_chunk(
@@ -255,3 +259,116 @@ def test_alcance_chunks_excluded_in_tutor_filter_and_rejected_by_verifier() -> N
     assert valid is False
     assert verified == []
     assert "alcance" in reason_cit.lower()
+
+
+def test_real_catalog_prevents_false_out_of_corpus_and_detects_primary_law() -> None:
+    catalog = [
+        {
+            "law_code": "BOE-A-2017-12902",
+            "law_title": "Ley 9/2017, de 8 de noviembre, de Contratos del Sector Público",
+            "source_type": "boe_official",
+        },
+        {
+            "law_code": "BOE-A-2015-10565",
+            "law_title": "Ley 39/2015, del Procedimiento Administrativo Común",
+            "source_type": "boe_official",
+        },
+    ]
+
+    q_compare = (
+        "Según la LCSP, cuando un plazo se señala por días sin especificar si son hábiles "
+        "o naturales, ¿se entienden como días hábiles igual que en la Ley 39/2015?"
+    )
+    primary = detect_primary_law_mention(q_compare)
+    assert primary is not None
+    assert primary.key == "ley_9_2017"
+    assert resolve_law_code_in_catalog(primary, catalog) == "BOE-A-2017-12902"
+
+    # Even if only Ley 39/2015 chunks landed in top-K, catalog check must NOT falsely claim
+    # LCSP is unindexed ("No dispongo de la norma solicitada") — it must distinguish indexed vs
+    # insufficient evidence.
+    ley39_chunk = _sample_chunk(chunk_id=300, rrf=0.025, vec=0.62, lex=0.4)
+    ok_missing_topk, reason_missing = assess_evidence_quality(
+        [ley39_chunk],
+        query=q_compare,
+        active_catalog=catalog,
+        primary_law=primary,
+    )
+    assert ok_missing_topk is False
+    assert "sí está indexada" in reason_missing.lower()
+    assert "no dispongo de la norma" not in reason_missing.lower()
+
+    # When LCSP chunk (DA 12ª) IS retrieved (via SQL pre-filter), secondary Ley 39/2015 absence
+    # in top-K must NOT trigger false abstention.
+    da12 = _sample_chunk(chunk_id=4721, rrf=0.0289, vec=0.673, lex=0.853)
+    da12["law_code"] = "BOE-A-2017-12902"
+    da12["law_title"] = "Ley 9/2017, de 8 de noviembre, de Contratos del Sector Público"
+    da12["unit_type"] = "disposicion"
+    da12["article_number"] = "DA duodécima"
+    da12["citation_label"] = "Ley 9/2017, Disposición adicional duodécima"
+    ok_da12, _ = assess_evidence_quality(
+        [da12],
+        query=q_compare,
+        active_catalog=catalog,
+        primary_law=primary,
+    )
+    assert ok_da12 is True
+
+    # Truly unindexed code (Código Penal) still triggers immediate out-of-corpus abstention
+    ok_cp, reason_cp = assess_evidence_quality(
+        [da12],
+        query="¿Cuál es la pena por prevaricación según el Código Penal?",
+        active_catalog=catalog,
+    )
+    assert ok_cp is False
+    assert "código penal" in reason_cp.lower()
+    assert "no dispongo" in reason_cp.lower()
+
+
+def test_phrase_extraction_and_reranker_promotes_contrato_menor_and_caps_article_duplicates() -> (
+    None
+):
+    q = (
+        "Según la LCSP, ¿cuál es el valor estimado máximo para que un contrato de suministros "
+        "o servicios sea considerado contrato menor, y puede ser objeto de prórroga?"
+    )
+    phrases = extract_query_phrases(q)
+    assert "contrato menor" in phrases
+
+    def _hit(cid: int, art: str, vec: float, rrf: float, content: str) -> RetrievalResult:
+        return RetrievalResult(
+            chunk_id=cid,
+            document_id=10,
+            law_code="BOE-A-2017-12902",
+            law_title="Ley 9/2017, de Contratos del Sector Público",
+            unit_type="articulo",
+            article_number=art,
+            citation_label=f"Ley 9/2017, art. {art}",
+            hierarchy_path=f"Artículo {art}",
+            source_type="boe_official",
+            blocks=["B3"],
+            page_start=1,
+            page_end=1,
+            content=content,
+            vector_score=vec,
+            lexical_score=1.6,
+            rrf_score=rrf,
+            vigente=True,
+        )
+
+    candidates = [
+        _hit(1, "101", 0.56, 0.032, "Artículo 101. Valor estimado de los contratos parte 1."),
+        _hit(2, "101", 0.55, 0.031, "Artículo 101. Valor estimado de los contratos parte 2."),
+        _hit(3, "101", 0.54, 0.030, "Artículo 101. Valor estimado de los contratos parte 3."),
+        _hit(
+            4,
+            "118",
+            0.59,
+            0.028,
+            "Artículo 118. Expediente en contratos menores. Valor estimado inferior a 15.000 euros "
+            "para suministro o servicios.",
+        ),
+    ]
+    ranked = rerank_legal_candidates(q, candidates, top_k=3, max_per_article=2)
+    assert ranked[0].article_number == "118"
+    assert sum(1 for r in ranked if r.article_number == "101") == 2

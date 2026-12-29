@@ -10,7 +10,11 @@ from pgvector.psycopg import register_vector
 from psycopg.rows import dict_row
 
 from legal_rag_agent.models.base import EmbeddingClient
-from legal_rag_agent.retrieval.rrf import fuse_rrf
+from legal_rag_agent.retrieval.rrf import (
+    extract_query_phrases,
+    fuse_rrf,
+    rerank_legal_candidates,
+)
 from legal_rag_agent.schemas import RetrievalResult, SourceType
 
 _EXPLICIT_ARTICLE_RE = re.compile(
@@ -77,7 +81,8 @@ class HybridRetriever:
 
         effective_top_k = max(1, top_k or self._default_top_k)
         effective_rrf_k = max(1, rrf_k or self._default_rrf_k)
-        candidate_limit = max(effective_top_k * 4, 24)
+        pool_limit = max(effective_top_k * 3, 20)
+        candidate_limit = max(effective_top_k * 4, 30)
 
         query_embedding = self._embedder.embed_query(cleaned_query)
 
@@ -106,11 +111,16 @@ class HybridRetriever:
                 limit=candidate_limit,
             )
 
-        return fuse_rrf(
+        fused_pool = fuse_rrf(
             vector_hits=vector_hits,
             lexical_hits=lexical_hits,
-            top_k=effective_top_k,
+            top_k=pool_limit,
             rrf_k=effective_rrf_k,
+        )
+        return rerank_legal_candidates(
+            cleaned_query,
+            fused_pool,
+            top_k=effective_top_k,
         )
 
     @staticmethod
@@ -263,7 +273,100 @@ class HybridRetriever:
             for row in cur.fetchall()
         ]
 
-        # 2) Length-normalized OR fallback for long natural-language / exam-style questions
+        # 2) Phrase / collocation GIN match for compound Spanish legal concepts
+        #    (e.g. 'contrato menor', 'recurso especial', 'días naturales') before broad unigram OR.
+        if len(hits) < limit:
+            phrases = extract_query_phrases(query, max_phrases=5)
+            if phrases:
+                phrase_parts = [
+                    "phraseto_tsquery('spanish', public.boe_unaccent(%s))" for _ in phrases
+                ]
+                phrase_expr = " || ".join(phrase_parts)
+                # Sum per-phrase ranks + unigram OR rank so chunks matching rarer/multiple
+                # concepts (e.g. 'contrato menor' + 'prórroga') beat generic 'valor estimado' hits.
+                phrase_rank_sum = " + ".join(
+                    f"ts_rank_cd(c.tsv, {part}, 32)" for part in phrase_parts
+                )
+                phrase_sql = f"""
+                    WITH base AS (
+                        SELECT plainto_tsquery('spanish', public.boe_unaccent(%s))::text AS raw_tsq
+                    ),
+                    eff AS (
+                        SELECT
+                            ({phrase_expr}) AS tsq,
+                            CASE
+                                WHEN raw_tsq IS NOT NULL AND raw_tsq <> ''
+                                THEN replace(raw_tsq, ' & ', ' | ')::tsquery
+                                ELSE NULL
+                            END AS or_tsq
+                        FROM base
+                    )
+                    SELECT
+                        c.id AS chunk_id,
+                        c.document_id,
+                        d.law_code,
+                        d.title AS law_title,
+                        c.unit_type,
+                        c.article_number,
+                        c.citation_label,
+                        c.hierarchy_path,
+                        d.source_type,
+                        d.blocks,
+                        c.page_start,
+                        c.page_end,
+                        c.content,
+                        d.vigente,
+                        (
+                            0.4
+                            + ({phrase_rank_sum})
+                            + COALESCE(ts_rank_cd(c.tsv, eff.or_tsq, 32), 0.0)
+                            + CASE
+                                WHEN %s::text IS NOT NULL
+                                 AND lower(COALESCE(c.article_number, '')) = %s::text
+                                THEN 1.0 ELSE 0.0
+                              END
+                            + CASE
+                                WHEN %s::text IS NOT NULL AND c.citation_label ILIKE %s::text
+                                THEN 0.75 ELSE 0.0
+                              END
+                        ) AS lexical_score
+                    FROM legal_chunks c
+                    JOIN legal_documents d ON d.id = c.document_id
+                    CROSS JOIN eff
+                    {where_sql}
+                    {extra_and} eff.tsq IS NOT NULL
+                    AND c.tsv @@ eff.tsq
+                    ORDER BY lexical_score DESC, c.id ASC
+                    LIMIT %s;
+                """
+                phrase_params = [
+                    query,
+                    *phrases,
+                    *phrases,
+                    target_article,
+                    target_article,
+                    target_law_pattern,
+                    target_law_pattern,
+                    *filter_params,
+                    limit,
+                ]
+                cur.execute(phrase_sql, phrase_params)
+                seen_ids = {h.chunk_id for h in hits}
+                for row in cur.fetchall():
+                    cid = int(row["chunk_id"])
+                    if cid not in seen_ids:
+                        hits.append(
+                            self._row_to_result(
+                                row,
+                                vector_score=0.0,
+                                lexical_score=float(row["lexical_score"]),
+                            )
+                        )
+                        seen_ids.add(cid)
+                        if len(hits) >= limit:
+                            break
+
+        # 3) Length-normalized OR fallback for long natural-language / exam-style questions
         if len(hits) < max(3, limit // 4):
             or_sql = f"""
                 WITH base AS (

@@ -24,9 +24,12 @@ from legal_rag_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
     build_cross_reference_hints,
+    detect_primary_law_mention,
+    extract_explicit_article_requests,
     extract_legal_cross_references,
     extract_missing_part_one_articles,
     grade_and_filter_chunks,
+    resolve_law_code_in_catalog,
     sanitize_study_tip,
     verify_and_enrich_citations,
 )
@@ -199,6 +202,14 @@ def build_study_agent_graph(
                 ),
             }
 
+    def _get_active_catalog() -> list[dict[str, str]] | None:
+        if corpus_source is None:
+            return None
+        catalog_fn = getattr(corpus_source, "list_active_law_catalog", None)
+        if callable(catalog_fn):
+            return list(catalog_fn())
+        return None
+
     def retrieve_legal_context(state: StudyAgentState) -> dict[str, Any]:
         started = time.perf_counter()
         query = state.get("standalone_query") or state.get("user_query", "")
@@ -210,16 +221,72 @@ def build_study_agent_graph(
         source_type = filters.get("source_type")
         include_historical = bool(filters.get("include_historical", False))
 
+        # Auto pre-filter SQL to the primary explicit statute when it exists in the active catalog
+        # so secondary comparison laws (e.g. 'igual que en la Ley 39/2015') cannot crowd out top-K.
+        auto_law_code: str | None = None
+        active_catalog = _get_active_catalog()
+        if not law_code and active_catalog is not None:
+            primary_law = detect_primary_law_mention(query)
+            if primary_law is not None:
+                auto_law_code = resolve_law_code_in_catalog(primary_law, active_catalog)
+
+        effective_law_code = law_code or auto_law_code
         results = retriever.search(
             query,
             top_k=top_k,
             block=block,
-            law_code=law_code,
+            law_code=effective_law_code,
             source_type=source_type,
             include_historical=include_historical,
             exclude_alcance=(source_type != "syllabus_scope"),
         )
         chunk_dicts = [r.model_dump() for r in results]
+
+        # Direct Article Lookup: when the query explicitly requests an article number (e.g.
+        # 'artículo 5 de la Constitución') of a recognized statute, fetch it directly by metadata
+        # and prepend it at rank #1 so ultra-short articles never lose in RRF to longer articles.
+        direct_labels: list[str] = []
+        if effective_law_code and corpus_source is not None:
+            requested_arts = extract_explicit_article_requests(query, max_articles=3)
+            if requested_arts:
+                ref_lookup = getattr(corpus_source, "get_active_chunks_for_reference", None)
+                prepended: list[dict[str, Any]] = []
+                prepended_ids: set[int] = set()
+                by_id = {int(c["chunk_id"]): c for c in chunk_dicts}
+                for art_num, sec_hint in requested_arts:
+                    fetched: dict[str, Any] | None = None
+                    if callable(ref_lookup):
+                        fetched = ref_lookup(
+                            effective_law_code,
+                            art_num,
+                            section_hint=sec_hint,
+                        )
+                    else:
+                        rows = corpus_source.get_active_chunks_for_articles(
+                            [(effective_law_code, art_num)]
+                        )
+                        fetched = rows[0] if rows else None
+
+                    if fetched is None:
+                        continue
+                    cid = int(fetched["chunk_id"])
+                    if cid in prepended_ids:
+                        continue
+                    prepended_ids.add(cid)
+                    if cid in by_id:
+                        prepended.append(by_id[cid])
+                    else:
+                        fetched = dict(fetched)
+                        cur_lex = float(fetched.get("lexical_score", 0.0))
+                        fetched["lexical_score"] = max(cur_lex, 1.0)
+                        fetched["rrf_score"] = max(float(fetched.get("rrf_score", 0.0)), 0.0328)
+                        fetched.setdefault("vector_score", 0.0)
+                        prepended.append(fetched)
+                    direct_labels.append(str(fetched.get("citation_label", f"art. {art_num}")))
+
+                if prepended:
+                    remainder = [c for c in chunk_dicts if int(c["chunk_id"]) not in prepended_ids]
+                    chunk_dicts = [*prepended, *remainder][: max(top_k, len(prepended))]
 
         scope_dicts: list[dict[str, Any]] = []
         if block and source_type != "syllabus_scope":
@@ -241,6 +308,8 @@ def build_study_agent_graph(
                 started=started,
                 summary=(
                     f"Retrieved {len(chunk_dicts)} legal chunks"
+                    + (f" (law_code={auto_law_code})" if auto_law_code else "")
+                    + (f" [direct: {', '.join(direct_labels)}]" if direct_labels else "")
                     + (f" and {len(scope_dicts)} scope hints." if scope_dicts else ".")
                 ),
                 metadata={
@@ -248,6 +317,8 @@ def build_study_agent_graph(
                     "chunk_count": len(chunk_dicts),
                     "scope_count": len(scope_dicts),
                     "filters": filters,
+                    "auto_law_code": auto_law_code,
+                    "direct_article_hits": direct_labels,
                     "top_citations": [c["citation_label"] for c in chunk_dicts[:3]],
                 },
             ),
@@ -353,10 +424,18 @@ def build_study_agent_graph(
         started = time.perf_counter()
         chunks = state.get("retrieved_chunks", [])
         query = state.get("standalone_query") or state.get("user_query", "")
-        filtered_chunks, _ = grade_and_filter_chunks(query, chunks)
+        active_catalog = _get_active_catalog()
+        primary_law = detect_primary_law_mention(query)
+        filtered_chunks, _ = grade_and_filter_chunks(
+            query,
+            chunks,
+            primary_law=primary_law,
+        )
         sufficient, reason = assess_evidence_quality(
             chunks,
             query=query,
+            active_catalog=active_catalog,
+            primary_law=primary_law,
             min_rrf_score=settings.rag_min_evidence_score,
             min_vector_score=settings.rag_min_vector_score,
         )

@@ -243,12 +243,53 @@ _SENSITIVE_TIP_CONCEPTS: tuple[str, ...] = (
 )
 
 
+_ARTICLE_PREFIX_STRIP_RE = re.compile(
+    r"\bart(?:[íi]culos?|\.)\s*\d+(?:\.\d+)*(?:\s*(?:bis|ter|quater|quinquies))?\s+"
+    r"(?:de\s+|del\s+)?",
+    re.IGNORECASE,
+)
+
+_EXPLICIT_ARTICLE_REQUEST_RE = re.compile(
+    r"\bart(?:[íi]culos?|\.)\s*(\d+)(?:\.(\d+))?(?:\s*(bis|ter|quater|quinquies))?\b",
+    re.IGNORECASE,
+)
+
+
+def extract_explicit_article_requests(
+    query: str,
+    *,
+    max_articles: int = 3,
+) -> list[tuple[str, str | None]]:
+    """Extract explicit `(article_number, section_hint)` targets from a user query.
+
+    Supports direct lookups such as '¿cuál es el artículo 5 de la Constitución?' -> `[('5', None)]`
+    or 'art. 24.1 y art. 122.2 de la LPACAP' -> `[('24', '1'), ('122', '2')]`.
+    """
+    if not query or not query.strip():
+        return []
+    found: list[tuple[str, str | None]] = []
+    seen: set[str] = set()
+    for m in _EXPLICIT_ARTICLE_REQUEST_RE.finditer(query):
+        num = m.group(1).strip()
+        sec = m.group(2)
+        suffix = (m.group(3) or "").strip().lower()
+        art_key = f"{num} {suffix}".strip() if suffix else num
+        if art_key.lower() not in seen:
+            seen.add(art_key.lower())
+            found.append((art_key, sec))
+            if len(found) >= max_articles:
+                break
+    return found
+
+
 def extract_explicit_law_mentions(text: str) -> list[LawMention]:
     """Extract canonical explicit statute and legal-code references from Spanish text."""
     if not text or not text.strip():
         return []
 
-    norm = _normalize_text(text)
+    # Strip 'Artículo N de ' prefixes so article pointers are never mistaken for statute names
+    cleaned_text = _ARTICLE_PREFIX_STRIP_RE.sub(" ", text)
+    norm = _normalize_text(cleaned_text)
     found: dict[str, LawMention] = {}
 
     # 1) Canonical aliases & major codes
@@ -261,7 +302,7 @@ def extract_explicit_law_mentions(text: str) -> list[LawMention]:
         if not matched and acronyms:
             for acr in acronyms:
                 pat = rf"(?<![A-Za-z0-9ÁÉÍÓÚÑáéíóúñ]){re.escape(acr)}(?![A-Za-z0-9ÁÉÍÓÚÑáéíóúñ])"
-                if re.search(pat, text):
+                if re.search(pat, cleaned_text):
                     matched = True
                     break
         if matched:
@@ -272,7 +313,7 @@ def extract_explicit_law_mentions(text: str) -> list[LawMention]:
             )
 
     # 2) Explicit numbered statutes (e.g. "Ley 39/2015", "LO 10/1995", "RD 203/2021")
-    for m in _NUMBERED_LAW_RE.finditer(text):
+    for m in _NUMBERED_LAW_RE.finditer(cleaned_text):
         kind = re.sub(r"\s+", " ", m.group(1)).strip()
         number = m.group(2).strip()
         # Avoid duplicate entries when an alias already registered this exact statute number
@@ -461,27 +502,71 @@ def extract_missing_part_one_articles(
     return missing
 
 
+_PRIMARY_LAW_LEAD_RE = re.compile(
+    r"^\s*(?:seg[úu]n|de\s+acuerdo\s+con|conforme\s+a(?:l)?|en\s+virtud\s+de(?:l)?|en)\s+"
+    r"(?:lo\s+dispuesto\s+en\s+)?(?:el|la)?\s*([^,?.:;]{2,90})",
+    re.IGNORECASE,
+)
+
+
+def detect_primary_law_mention(query: str) -> LawMention | None:
+    """Identify the primary statute targeted by a query (ignoring secondary comparison laws).
+
+    Examples:
+    - 'Según la LCSP, ... ¿igual que en la Ley 39/2015?' -> LawMention('ley_9_2017')
+    - 'Según el TREBEP, ¿puede imponerse...?' -> LawMention('rdl_5_2015')
+    - '¿Qué diferencia hay entre la Ley 39/2015 y la Ley 40/2015?' -> None (equal comparison)
+    """
+    mentions = extract_explicit_law_mentions(query)
+    if not mentions:
+        return None
+    if len(mentions) == 1:
+        return mentions[0]
+
+    lead_match = _PRIMARY_LAW_LEAD_RE.match(query or "")
+    if lead_match:
+        lead_mentions = extract_explicit_law_mentions(lead_match.group(1))
+        if len(lead_mentions) == 1:
+            return lead_mentions[0]
+    return None
+
+
+def resolve_law_code_in_catalog(
+    mention: LawMention,
+    catalog: Sequence[dict[str, Any]],
+) -> str | None:
+    """Match a `LawMention` against the real active `legal_documents` catalog."""
+    for entry in catalog:
+        if chunk_matches_law_mention(entry, mention):
+            code = str(entry.get("law_code", "")).strip()
+            if code:
+                return code
+    return None
+
+
 def grade_and_filter_chunks(
     query: str,
     retrieved_chunks: Sequence[dict[str, Any]],
+    *,
+    primary_law: LawMention | None = None,
 ) -> tuple[list[dict[str, Any]], list[LawMention]]:
     """Prioritize chunks belonging to explicitly named statutes when present in the retrieval set.
 
-    Returns `(filtered_chunks, missing_explicit_laws)`. If the query names a statute that has zero
-    matching chunks, `missing_explicit_laws` is non-empty so `assess_evidence_quality` can fail
-    closed to abstention before calling the LLM.
+    Returns `(filtered_chunks, missing_explicit_laws)`. When `primary_law` is specified (e.g.
+    'Según la LCSP... igual que en la Ley 39/2015'), filters strictly to `primary_law` when
+    matched so secondary comparison statutes never crowd out the target law.
     """
     chunks = list(retrieved_chunks)
     if not query.strip() or not chunks:
         return chunks, []
 
-    explicit_laws = extract_explicit_law_mentions(query)
-    if not explicit_laws:
+    target_laws = [primary_law] if primary_law is not None else extract_explicit_law_mentions(query)
+    if not target_laws:
         return chunks, []
 
     missing: list[LawMention] = []
     matching_ids: set[int] = set()
-    for mention in explicit_laws:
+    for mention in target_laws:
         law_hits = [ch for ch in chunks if chunk_matches_law_mention(ch, mention)]
         if not law_hits:
             missing.append(mention)
@@ -491,9 +576,6 @@ def grade_and_filter_chunks(
     if missing:
         return chunks, missing
 
-    # Keep chunks from the explicitly requested law(s) only when matched, preventing
-    # related secondary statutes (e.g. RD 33/1986 when the user asked about TREBEP) from
-    # displacing the requested law in generation.
     matched = [ch for ch in chunks if int(ch["chunk_id"]) in matching_ids]
     return matched, []
 
@@ -502,18 +584,32 @@ def assess_evidence_quality(
     retrieved_chunks: Sequence[dict[str, Any]],
     *,
     query: str = "",
+    active_catalog: Sequence[dict[str, Any]] | None = None,
+    primary_law: LawMention | None = None,
     min_rrf_score: float = 0.015,
     min_vector_score: float = 0.45,
 ) -> tuple[bool, str]:
     """Gate whether retrieved chunks clear evidence thresholds and cover any explicitly named law.
 
     Deterministic two-stage gate:
-    1. Threshold check calibrated on Ollama `bge-m3` scores (`rrf_score`, `lexical_score`,
+    1. Out-of-corpus check against the REAL active `legal_documents` catalog (when supplied),
+       distinguishing genuinely unindexed laws (e.g. `Código Penal`) from indexed laws whose
+       retrieval simply lacked evidence.
+    2. Threshold check calibrated on Ollama `bge-m3` scores (`rrf_score`, `lexical_score`,
        `vector_score`).
-    2. Explicit-statute presence check (Document Grader): if the query names a specific law or
-       code (e.g. `Código Penal`, `LCSP`, `TREBEP`, `Ley 39/2015`, `LPACAP`) and zero retrieved
-       chunks match its metadata, abstain immediately without calling the LLM.
     """
+    if query.strip() and active_catalog is not None:
+        mentioned = extract_explicit_law_mentions(query)
+        unindexed = [
+            m for m in mentioned if resolve_law_code_in_catalog(m, active_catalog) is None
+        ]
+        if unindexed:
+            names = ", ".join(m.display_name for m in unindexed)
+            return (
+                False,
+                f"No dispongo de la norma solicitada ({names}) en mi base de conocimiento actual.",
+            )
+
     if not retrieved_chunks:
         return False, "No se encontraron fragmentos en el temario cargado."
 
@@ -526,9 +622,21 @@ def assess_evidence_quality(
         )
 
     if query.strip():
-        _, missing_laws = grade_and_filter_chunks(query, normative_chunks)
-        if missing_laws:
-            names = ", ".join(m.display_name for m in missing_laws)
+        effective_primary = primary_law or detect_primary_law_mention(query)
+        _, missing_in_topk = grade_and_filter_chunks(
+            query,
+            normative_chunks,
+            primary_law=effective_primary,
+        )
+        if missing_in_topk:
+            names = ", ".join(m.display_name for m in missing_in_topk)
+            if active_catalog is not None:
+                # We already confirmed every mentioned law IS in `active_catalog` above.
+                return (
+                    False,
+                    f"La norma solicitada ({names}) sí está indexada, pero no se ha recuperado "
+                    "evidencia suficiente en los fragmentos candidatos para responder con rigor.",
+                )
             return (
                 False,
                 f"No dispongo de la norma solicitada ({names}) en mi base de conocimiento actual.",

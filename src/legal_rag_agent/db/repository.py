@@ -41,6 +41,7 @@ class LegalCorpusRepository:
 
     def __init__(self, database_url: str) -> None:
         self._database_url = database_url
+        self._catalog_cache: tuple[float, list[dict[str, str]]] | None = None
 
     @property
     def database_url(self) -> str:
@@ -223,6 +224,7 @@ class LegalCorpusRepository:
                     )
 
             conn.commit()
+            self._catalog_cache = None
             return self._row_to_document(new_doc_row), outcome
 
     def list_documents(
@@ -439,6 +441,35 @@ class LegalCorpusRepository:
         chosen.setdefault("lexical_score", 0.0)
         chosen.setdefault("rrf_score", 0.0)
         return chosen
+
+    def list_active_law_catalog(self, *, ttl_seconds: float = 60.0) -> list[dict[str, str]]:
+        """Return active normative documents (`law_code`, `title`) cached briefly in memory."""
+        import time
+
+        now = time.monotonic()
+        if self._catalog_cache is not None and (now - self._catalog_cache[0]) < ttl_seconds:
+            return list(self._catalog_cache[1])
+
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT law_code, title, source_type
+                FROM legal_documents
+                WHERE vigente = TRUE
+                  AND source_type <> 'syllabus_scope'
+                ORDER BY law_code ASC;
+                """
+            )
+            rows = [
+                {
+                    "law_code": str(r["law_code"]),
+                    "law_title": str(r["title"]),
+                    "source_type": str(r["source_type"]),
+                }
+                for r in cur.fetchall()
+            ]
+        self._catalog_cache = (now, rows)
+        return list(rows)
 
     def get_scope_notes_for_block(self, block: str, limit: int = 2) -> list[dict[str, Any]]:
         """Fetch active `syllabus_scope` (`alcance.txt`) chunks for a given AGE C1 block."""

@@ -49,6 +49,7 @@ class _StaticRetriever:
         self._results = results
         self.queries: list[str] = []
         self.exclude_alcance_calls: list[bool] = []
+        self.law_code_calls: list[str | None] = []
 
     def search(
         self,
@@ -64,6 +65,7 @@ class _StaticRetriever:
     ) -> list[RetrievalResult]:
         self.queries.append(query)
         self.exclude_alcance_calls.append(exclude_alcance)
+        self.law_code_calls.append(law_code)
         if source_type == "syllabus_scope":
             return []
         return list(self._results[: (top_k or 8)])
@@ -282,3 +284,190 @@ def test_model_transport_error_fails_fast_without_citation_retry_loop() -> None:
     assert run.retry_count == 0
     assert len(chat.calls) == 1
     assert [s.node for s in run.trace].count("generate_tutor_answer") == 1
+
+
+def test_primary_law_sql_prefilter_applied_from_active_catalog() -> None:
+    class _CatalogSource:
+        def list_active_law_catalog(self) -> list[dict[str, str]]:
+            return [
+                {
+                    "law_code": "BOE-A-2017-12902",
+                    "law_title": "Ley 9/2017, de Contratos del Sector Público",
+                    "source_type": "boe_official",
+                },
+                {
+                    "law_code": "BOE-A-2015-10565",
+                    "law_title": "Ley 39/2015, del Procedimiento Administrativo Común",
+                    "source_type": "boe_official",
+                },
+            ]
+
+        def get_available_block_codes(self) -> list[str]:
+            return ["B3"]
+
+        def sample_active_exam_chunks(self, **_kwargs: object) -> list[dict[str, object]]:
+            return []
+
+        def get_active_chunks_for_articles(self, _targets: object) -> list[dict[str, object]]:
+            return []
+
+        def get_scope_notes_for_block(self, _block: str, limit: int = 2) -> list[dict[str, object]]:
+            return []
+
+    da12 = RetrievalResult(
+        chunk_id=4721,
+        document_id=20,
+        law_code="BOE-A-2017-12902",
+        law_title="Ley 9/2017, de Contratos del Sector Público",
+        unit_type="disposicion",
+        article_number="DA duodécima",
+        citation_label="Ley 9/2017, Disposición adicional duodécima",
+        hierarchy_path="Disposición adicional duodécima",
+        source_type="boe_official",
+        blocks=["B3"],
+        page_start=265,
+        page_end=265,
+        content=(
+            "Disposición adicional duodécima. Cómputo de plazos. Los plazos establecidos por "
+            "días en esta Ley se entenderán referidos a días naturales."
+        ),
+        vector_score=0.673,
+        lexical_score=0.853,
+        rrf_score=0.0289,
+        vigente=True,
+    )
+    retriever = _StaticRetriever([da12])
+    chat = _ScriptedChatClient(
+        [
+            {
+                "answer": (
+                    "No, según la Disposición adicional duodécima de la Ley 9/2017 (LCSP), "
+                    "los plazos por días se entienden referidos a días naturales."
+                ),
+                "cited_chunk_ids": [4721],
+                "study_tip": None,
+                "abstain": False,
+                "abstention_reason": None,
+            }
+        ]
+    )
+    tutor = TutorAgentService(
+        retriever=retriever,
+        chat_client=chat,
+        runs_store=InMemoryRunsRepository(),
+        settings=_offline_settings(),
+        checkpointer=CheckpointerManager.create_memory().saver,
+        corpus_source=_CatalogSource(),  # type: ignore[arg-type]
+    )
+
+    run = tutor.ask(
+        "Según la LCSP, cuando un plazo se señala por días sin especificar si son hábiles "
+        "o naturales, ¿se entienden como días hábiles igual que en la Ley 39/2015?"
+    )
+    assert retriever.law_code_calls == ["BOE-A-2017-12902"]
+    assert run.abstained is False
+    assert [c.citation_label for c in run.citations] == [
+        "Ley 9/2017, Disposición adicional duodécima"
+    ]
+
+
+def test_direct_article_lookup_prepends_short_article_like_ce_art_5() -> None:
+    ce_art5_dict = {
+        "chunk_id": 779,
+        "document_id": 1,
+        "law_code": "BOE-A-1978-31229",
+        "law_title": "Constitución Española",
+        "unit_type": "articulo",
+        "article_number": "5",
+        "citation_label": "CE 1978, art. 5",
+        "hierarchy_path": "TÍTULO PRELIMINAR > Artículo 5",
+        "source_type": "boe_official",
+        "blocks": ["B1"],
+        "page_start": 10,
+        "page_end": 10,
+        "content": "Artículo 5. La capital del Estado es la villa de Madrid.",
+        "vigente": True,
+    }
+    ce_art1_hit = RetrievalResult(
+        chunk_id=775,
+        document_id=1,
+        law_code="BOE-A-1978-31229",
+        law_title="Constitución Española",
+        unit_type="articulo",
+        article_number="1",
+        citation_label="CE 1978, art. 1",
+        hierarchy_path="TÍTULO PRELIMINAR > Artículo 1",
+        source_type="boe_official",
+        blocks=["B1"],
+        page_start=9,
+        page_end=9,
+        content="Artículo 1. España se constituye en un Estado social y democrático de Derecho.",
+        vector_score=0.58,
+        lexical_score=0.4,
+        rrf_score=0.025,
+        vigente=True,
+    )
+
+    class _CECatalogSource:
+        def list_active_law_catalog(self) -> list[dict[str, str]]:
+            return [
+                {
+                    "law_code": "BOE-A-1978-31229",
+                    "law_title": "Constitución Española",
+                    "source_type": "boe_official",
+                }
+            ]
+
+        def get_active_chunks_for_reference(
+            self,
+            law_code: str,
+            article_number: str,
+            *,
+            section_hint: str | None = None,
+        ) -> dict[str, object] | None:
+            if law_code == "BOE-A-1978-31229" and article_number == "5":
+                return dict(ce_art5_dict)
+            return None
+
+        def get_available_block_codes(self) -> list[str]:
+            return ["B1"]
+
+        def sample_active_exam_chunks(self, **_kwargs: object) -> list[dict[str, object]]:
+            return []
+
+        def get_active_chunks_for_articles(self, _targets: object) -> list[dict[str, object]]:
+            return [dict(ce_art5_dict)]
+
+        def get_scope_notes_for_block(self, _block: str, limit: int = 2) -> list[dict[str, object]]:
+            return []
+
+    # Retriever only returned art. 1 (art. 5 lost in RRF due to ultra-short length)
+    retriever = _StaticRetriever([ce_art1_hit])
+    chat = _ScriptedChatClient(
+        [
+            {
+                "answer": (
+                    "El artículo 5 de la Constitución Española establece que "
+                    "«La capital del Estado es la villa de Madrid»."
+                ),
+                "cited_chunk_ids": [779],
+                "study_tip": None,
+                "abstain": False,
+                "abstention_reason": None,
+            }
+        ]
+    )
+    tutor = TutorAgentService(
+        retriever=retriever,
+        chat_client=chat,
+        runs_store=InMemoryRunsRepository(),
+        settings=_offline_settings(),
+        checkpointer=CheckpointerManager.create_memory().saver,
+        corpus_source=_CECatalogSource(),  # type: ignore[arg-type]
+    )
+
+    run = tutor.ask("cual es el artículo 5 de la constitución?")
+    assert run.abstained is False
+    assert run.retrieved_chunks[0].chunk_id == 779
+    assert [c.citation_label for c in run.citations] == ["CE 1978, art. 5"]
+    assert "Madrid" in run.answer
