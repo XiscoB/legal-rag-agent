@@ -24,6 +24,7 @@ class StudyAgentState(TypedDict, total=False):
 
     # Retrieval & syllabus scope context (Tutor + Exam)
     retrieved_chunks: list[dict[str, Any]]
+    resolved_references: list[str]
     scope_notes: list[dict[str, Any]]
 
     # Tutor grounding & generation state

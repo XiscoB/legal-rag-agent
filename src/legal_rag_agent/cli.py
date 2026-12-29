@@ -190,6 +190,7 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
         default_top_k=settings.rag_top_k,
         default_rrf_k=settings.rag_rrf_k,
     )
+    corpus_repo = LegalCorpusRepository(settings.database_url)
     runs_store = AgentRunsRepository(settings.database_url)
     checkpointer_mgr = CheckpointerManager.create_postgres(settings.database_url)
     try:
@@ -199,6 +200,7 @@ def _cmd_ask(args: argparse.Namespace, settings: Settings) -> int:
             runs_store=runs_store,
             settings=settings,
             checkpointer=checkpointer_mgr.saver,
+            corpus_source=corpus_repo,
         )
         run = tutor.ask(
             args.question,

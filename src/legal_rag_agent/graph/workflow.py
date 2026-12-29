@@ -23,6 +23,11 @@ from legal_rag_agent.exam.validator import validate_generated_question
 from legal_rag_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
+    build_cross_reference_hints,
+    extract_legal_cross_references,
+    extract_missing_part_one_articles,
+    grade_and_filter_chunks,
+    sanitize_study_tip,
     verify_and_enrich_citations,
 )
 from legal_rag_agent.graph.prompts import (
@@ -246,15 +251,115 @@ def build_study_agent_graph(
             ),
         }
 
+    def resolve_legal_references(state: StudyAgentState) -> dict[str, Any]:
+        started = time.perf_counter()
+        chunks = list(state.get("retrieved_chunks", []))
+        if not chunks or corpus_source is None:
+            return {
+                "resolved_references": [],
+                "trace_steps": _append_trace(
+                    state,
+                    node="resolve_legal_references",
+                    started=started,
+                    summary="No cross-reference expansion needed.",
+                    metadata={"added_count": 0},
+                ),
+            }
+
+        part_one_refs = extract_missing_part_one_articles(
+            chunks,
+            max_source_chunks=4,
+            max_refs=2,
+        )
+        cross_refs = extract_legal_cross_references(chunks, max_source_chunks=4, max_refs=2)
+        all_refs = [*part_one_refs, *cross_refs][:3]
+        if not all_refs:
+            ref_hints = build_cross_reference_hints(chunks, max_source_chunks=4, max_hints=3)
+            return {
+                "resolved_references": ref_hints,
+                "trace_steps": _append_trace(
+                    state,
+                    node="resolve_legal_references",
+                    started=started,
+                    summary=(
+                        f"Linked {len(ref_hints)} intra-statute cross-reference(s) "
+                        "already present in context."
+                        if ref_hints
+                        else "No intra-statute cross-references detected in top retrieved chunks."
+                    ),
+                    metadata={"added_count": 0, "reference_links": ref_hints},
+                ),
+            }
+
+        existing_ids = {int(c["chunk_id"]) for c in chunks}
+        added_chunks: list[dict[str, Any]] = []
+        added_labels: list[str] = []
+        ref_lookup = getattr(corpus_source, "get_active_chunks_for_reference", None)
+
+        for law_code, article_number, section_hint in all_refs:
+            fetched: dict[str, Any] | None = None
+            if callable(ref_lookup):
+                fetched = ref_lookup(
+                    law_code,
+                    article_number,
+                    section_hint=section_hint,
+                )
+            else:
+                fallback_rows = corpus_source.get_active_chunks_for_articles(
+                    [(law_code, article_number)]
+                )
+                fetched = fallback_rows[0] if fallback_rows else None
+
+            if fetched and int(fetched["chunk_id"]) not in existing_ids:
+                fetched.setdefault("vector_score", 0.0)
+                fetched.setdefault("lexical_score", 0.0)
+                fetched.setdefault("rrf_score", 0.0)
+                existing_ids.add(int(fetched["chunk_id"]))
+                added_chunks.append(fetched)
+                sec_tag = f".{section_hint}" if section_hint else ""
+                added_labels.append(f"{fetched.get('citation_label', article_number)}{sec_tag}")
+
+        merged = [*chunks, *added_chunks]
+        ref_hints = build_cross_reference_hints(merged, max_source_chunks=4, max_hints=3)
+        return {
+            "retrieved_chunks": merged,
+            "resolved_references": ref_hints,
+            "trace_steps": _append_trace(
+                state,
+                node="resolve_legal_references",
+                started=started,
+                summary=(
+                    f"Injected {len(added_chunks)} cross-referenced chunk(s): "
+                    f"{', '.join(added_labels)}; {len(ref_hints)} cross-reference link(s) active."
+                    if added_chunks
+                    else (
+                        f"Linked {len(ref_hints)} intra-statute cross-reference(s) "
+                        "already present in context."
+                        if ref_hints
+                        else "Cross-references detected but already present or unavailable."
+                    )
+                ),
+                metadata={
+                    "added_count": len(added_chunks),
+                    "resolved": added_labels,
+                    "reference_links": ref_hints,
+                },
+            ),
+        }
+
     def assess_evidence(state: StudyAgentState) -> dict[str, Any]:
         started = time.perf_counter()
         chunks = state.get("retrieved_chunks", [])
+        query = state.get("standalone_query") or state.get("user_query", "")
+        filtered_chunks, _ = grade_and_filter_chunks(query, chunks)
         sufficient, reason = assess_evidence_quality(
             chunks,
+            query=query,
             min_rrf_score=settings.rag_min_evidence_score,
             min_vector_score=settings.rag_min_vector_score,
         )
         return {
+            "retrieved_chunks": filtered_chunks if sufficient else chunks,
             "evidence_sufficient": sufficient,
             "grounding_reason": reason,
             "trace_steps": _append_trace(
@@ -263,7 +368,10 @@ def build_study_agent_graph(
                 started=started,
                 status="ok" if sufficient else "abstained",
                 summary=reason,
-                metadata={"evidence_sufficient": sufficient, "chunk_count": len(chunks)},
+                metadata={
+                    "evidence_sufficient": sufficient,
+                    "chunk_count": len(filtered_chunks if sufficient else chunks),
+                },
             ),
         }
 
@@ -277,6 +385,7 @@ def build_study_agent_graph(
             standalone_query=state.get("standalone_query", ""),
             retrieved_chunks=state.get("retrieved_chunks", []),
             scope_notes=state.get("scope_notes", []),
+            resolved_references=state.get("resolved_references", []),
             history=list(state.get("messages", [])),
             correction_feedback=feedback,
         )
@@ -399,22 +508,35 @@ def build_study_agent_graph(
         is_valid, verified, invalid_ids, reason = verify_and_enrich_citations(
             state.get("cited_chunk_ids", []),
             state.get("retrieved_chunks", []),
+            draft_answer=draft,
         )
 
         if is_valid:
+            by_id = {int(c["chunk_id"]): c for c in state.get("retrieved_chunks", [])}
+            cited_chunks = [by_id[v.chunk_id] for v in verified if v.chunk_id in by_id]
+            clean_tip, tip_note = sanitize_study_tip(
+                state.get("study_tip"),
+                cited_chunks,
+                user_query=state.get("user_query", ""),
+            )
+            summary_msg = f"{reason} ({tip_note})" if tip_note else reason
             return {
                 "abstained": False,
                 "abstention_reason": None,
                 "verified_citations": [v.model_dump() for v in verified],
                 "final_answer": draft,
+                "study_tip": clean_tip,
                 "correction_feedback": None,
                 "trace_steps": _append_trace(
                     state,
                     node="verify_citations",
                     started=started,
                     status="ok",
-                    summary=reason,
-                    metadata={"verified_ids": [v.chunk_id for v in verified]},
+                    summary=summary_msg,
+                    metadata={
+                        "verified_ids": [v.chunk_id for v in verified],
+                        "study_tip_sanitized": bool(tip_note),
+                    },
                 ),
             }
 
@@ -971,6 +1093,7 @@ def build_study_agent_graph(
     builder.add_node("route_mode", route_mode)
     builder.add_node("rewrite_query", rewrite_query)
     builder.add_node("retrieve_legal_context", retrieve_legal_context)
+    builder.add_node("resolve_legal_references", resolve_legal_references)
     builder.add_node("assess_evidence", assess_evidence)
     builder.add_node("generate_tutor_answer", generate_tutor_answer)
     builder.add_node("verify_citations", verify_citations)
@@ -996,7 +1119,8 @@ def build_study_agent_graph(
 
     # Tutor edges
     builder.add_edge("rewrite_query", "retrieve_legal_context")
-    builder.add_edge("retrieve_legal_context", "assess_evidence")
+    builder.add_edge("retrieve_legal_context", "resolve_legal_references")
+    builder.add_edge("resolve_legal_references", "assess_evidence")
     builder.add_conditional_edges(
         "assess_evidence",
         _route_after_evidence,

@@ -375,6 +375,71 @@ class LegalCorpusRepository:
                     resolved.append(dict(row))
         return resolved
 
+    def get_active_chunks_for_reference(
+        self,
+        law_code: str,
+        article_number: str,
+        *,
+        section_hint: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Fetch the best active chunk for a legal cross-reference `(law_code, article_number)`.
+
+        When an article spans multiple chunks (e.g. `parte 1/2`, `parte 2/2`) and `section_hint`
+        is given (e.g. `'1'` from `artículo 24.1`), prioritizes the chunk containing that numbered
+        section, falling back to the first chunk (`parte 1/2`).
+        """
+        import re
+
+        article_key = article_number.strip().lower()
+        with self._connect() as conn, conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT
+                    c.id AS chunk_id,
+                    c.document_id,
+                    d.law_code,
+                    d.title AS law_title,
+                    c.unit_type,
+                    c.article_number,
+                    c.citation_label,
+                    c.hierarchy_path,
+                    d.source_type,
+                    d.blocks,
+                    c.page_start,
+                    c.page_end,
+                    c.content,
+                    d.vigente
+                FROM legal_chunks c
+                JOIN legal_documents d ON d.id = c.document_id
+                WHERE d.vigente = TRUE
+                  AND d.law_code = %s
+                  AND lower(COALESCE(c.article_number, '')) = %s
+                ORDER BY c.chunk_index ASC;
+                """,
+                (law_code, article_key),
+            )
+            rows = [dict(r) for r in cur.fetchall()]
+
+        if not rows:
+            return None
+
+        chosen = rows[0]
+        if section_hint and len(rows) > 1:
+            sec = re.escape(section_hint.strip())
+            sec_re = re.compile(
+                rf"(?:^|\n)\s*{sec}\.\s|\bapartado\s+{sec}\b",
+                re.IGNORECASE,
+            )
+            for candidate in rows:
+                if sec_re.search(str(candidate.get("content", ""))):
+                    chosen = candidate
+                    break
+
+        chosen.setdefault("vector_score", 0.0)
+        chosen.setdefault("lexical_score", 0.0)
+        chosen.setdefault("rrf_score", 0.0)
+        return chosen
+
     def get_scope_notes_for_block(self, block: str, limit: int = 2) -> list[dict[str, Any]]:
         """Fetch active `syllabus_scope` (`alcance.txt`) chunks for a given AGE C1 block."""
         with self._connect() as conn, conn.cursor() as cur:

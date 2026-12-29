@@ -5,6 +5,10 @@ from __future__ import annotations
 from legal_rag_agent.graph.grounding import (
     assess_evidence_quality,
     build_abstention_message,
+    extract_explicit_law_mentions,
+    extract_legal_cross_references,
+    extract_missing_part_one_articles,
+    sanitize_study_tip,
     verify_and_enrich_citations,
 )
 
@@ -92,3 +96,110 @@ def test_abstention_message_guides_student() -> None:
     )
     assert "B3" in msg_scoped
     assert "abstengo" in msg_scoped.lower()
+
+
+def test_explicit_law_aliases_and_out_of_corpus_code_detection() -> None:
+    # Aliases (LPACAP, LRJSP, TREBEP, CE) must match their statutory metadata cleanly
+    lpacap_mentions = extract_explicit_law_mentions("Según la LPACAP, ¿qué plazo aplica?")
+    assert [m.key for m in lpacap_mentions] == ["ley_39_2015"]
+    ok_alias, _ = assess_evidence_quality(
+        [_sample_chunk()],
+        query="Según la LPACAP, ¿cuál es el plazo del recurso de alzada?",
+    )
+    assert ok_alias is True
+
+    # Explicit out-of-corpus norm (Código Penal) must abstain BEFORE calling the LLM
+    lo_chunk = _sample_chunk(chunk_id=99, rrf=0.0284, vec=0.61, lex=0.1)
+    lo_chunk["law_code"] = "BOE-A-2004-21760"
+    lo_chunk["law_title"] = "Ley Orgánica 1/2004, de Medidas de Protección Integral"
+    lo_chunk["article_number"] = "40"
+    lo_chunk["citation_label"] = "LO 1/2004, art. 40"
+
+    ok_cp, reason_cp = assess_evidence_quality(
+        [lo_chunk],
+        query="¿Cuál es la pena de prisión por prevaricación administrativa según el Código Penal?",
+    )
+    assert ok_cp is False
+    assert "Código Penal" in reason_cp
+
+
+def test_verify_citations_rejects_mismatched_law_or_article_in_answer() -> None:
+    lo_chunk = _sample_chunk(chunk_id=99, rrf=0.0284, vec=0.61, lex=0.1)
+    lo_chunk["law_code"] = "BOE-A-2004-21760"
+    lo_chunk["law_title"] = "Ley Orgánica 1/2004, de Medidas de Protección Integral"
+    lo_chunk["article_number"] = "40"
+    lo_chunk["citation_label"] = "LO 1/2004, art. 40"
+
+    # Answer hallucinates Código Penal / art. 408 while citing chunk_id=99 (LO 1/2004, art. 40)
+    valid, verified, _, reason = verify_and_enrich_citations(
+        [99],
+        [lo_chunk],
+        draft_answer="Según el artículo 408 del Código Penal, la pena de prisión es...",
+    )
+    assert valid is False
+    assert verified == []
+    assert "Código Penal" in reason
+
+    # Answer hallucinates article 408 without naming a law
+    valid_art, _, _, reason_art = verify_and_enrich_citations(
+        [99],
+        [lo_chunk],
+        draft_answer="Según el artículo 408, la sanción aplicable es inhabilitación.",
+    )
+    assert valid_art is False
+    assert "408" in reason_art
+
+
+def test_cross_reference_extractor_detects_art122_remission_to_art24_1() -> None:
+    art122 = _sample_chunk(chunk_id=384)
+    art122["content"] = (
+        "Artículo 122. Plazos. 2. El plazo máximo para dictar y notificar la resolución será de "
+        "tres meses. Transcurrido este plazo sin que recaiga resolución, se podrá entender "
+        "desestimado el recurso, salvo en el supuesto previsto en el artículo 24.1, tercer párrafo."
+    )
+    refs = extract_legal_cross_references([art122], max_source_chunks=4, max_refs=2)
+    assert refs == [("BOE-A-2015-10565", "24", "1")]
+
+
+def test_sanitize_study_tip_strips_external_concept_like_revision_de_oficio() -> None:
+    art125 = _sample_chunk(chunk_id=387)
+    art125["article_number"] = "125"
+    art125["citation_label"] = "Ley 39/2015, art. 125"
+    art125["content"] = (
+        "Artículo 125. Objeto y plazos. 1. Contra los actos firmes en vía administrativa podrá "
+        "interponerse el recurso extraordinario de revisión ante el órgano administrativo."
+    )
+
+    clean_bad, reason_bad = sanitize_study_tip(
+        "No confundir el recurso extraordinario de revisión con la revisión de oficio.",
+        [art125],
+        user_query="¿Cuándo cabe el recurso extraordinario de casación administrativa?",
+    )
+    assert clean_bad is None
+    assert reason_bad is not None and "revision de oficio" in reason_bad
+
+    clean_ok, reason_ok = sanitize_study_tip(
+        "Solo procede contra actos firmes en vía administrativa según el art. 125.",
+        [art125],
+        user_query="¿Cuándo cabe el recurso extraordinario de casación administrativa?",
+    )
+    assert clean_ok is not None
+    assert reason_ok is None
+
+
+def test_missing_part_one_detector_flags_part_2_of_2_article() -> None:
+    art9_p2 = _sample_chunk(chunk_id=464)
+    art9_p2["law_code"] = "BOE-A-2015-10566"
+    art9_p2["article_number"] = "9"
+    art9_p2["citation_label"] = "Ley 40/2015, art. 9"
+    art9_p2["hierarchy_path"] = "TÍTULO PRELIMINAR > Artículo 9 (parte 2/2)"
+    art9_p2["content"] = "[Ley 40/2015 | Artículo 9 (parte 2/2)] 4. Las resoluciones..."
+
+    missing = extract_missing_part_one_articles([art9_p2])
+    assert missing == [("BOE-A-2015-10566", "9", "1")]
+
+    art9_p1 = dict(art9_p2)
+    art9_p1["chunk_id"] = 463
+    art9_p1["hierarchy_path"] = "TÍTULO PRELIMINAR > Artículo 9 (parte 1/2)"
+    art9_p1["content"] = "[Ley 40/2015 | Artículo 9 (parte 1/2)] 1. Los órganos..."
+    assert extract_missing_part_one_articles([art9_p2, art9_p1]) == []
