@@ -11,6 +11,7 @@ from legal_rag_agent.graph.grounding import (
     sanitize_study_tip,
     verify_and_enrich_citations,
 )
+from legal_rag_agent.retrieval.hybrid import HybridRetriever
 
 
 def _sample_chunk(
@@ -203,3 +204,54 @@ def test_missing_part_one_detector_flags_part_2_of_2_article() -> None:
     art9_p1["hierarchy_path"] = "TÍTULO PRELIMINAR > Artículo 9 (parte 1/2)"
     art9_p1["content"] = "[Ley 40/2015 | Artículo 9 (parte 1/2)] 1. Los órganos..."
     assert extract_missing_part_one_articles([art9_p2, art9_p1]) == []
+
+
+def test_alcance_chunks_excluded_in_tutor_filter_and_rejected_by_verifier() -> None:
+    # 1) HybridRetriever._build_filters excludes `alcance` / `syllabus_scope` for Tutor searches
+    clauses, _ = HybridRetriever._build_filters(
+        block="B4",
+        law_code=None,
+        source_type=None,
+        include_historical=False,
+        exclude_alcance=True,
+    )
+    assert "c.unit_type <> 'alcance'" in clauses
+    assert "d.source_type <> 'syllabus_scope'" in clauses
+
+    # Explicit syllabus_scope queries (for scope hints / corpus tools) remain unaffected
+    scope_clauses, _ = HybridRetriever._build_filters(
+        block="B4",
+        law_code=None,
+        source_type="syllabus_scope",
+        include_historical=False,
+        exclude_alcance=True,
+    )
+    assert "c.unit_type <> 'alcance'" not in scope_clauses
+
+    # 2) An `alcance` chunk cannot pass evidence gating or validate an article citation
+    alcance_chunk = _sample_chunk(chunk_id=880, rrf=0.0300, vec=0.71, lex=0.8)
+    alcance_chunk["law_code"] = "SCOPE-8-B4-FUNCIONARIOS"
+    alcance_chunk["law_title"] = "Alcance 8. B4 - Funcionarios (TREBEP+)"
+    alcance_chunk["unit_type"] = "alcance"
+    alcance_chunk["source_type"] = "syllabus_scope"
+    alcance_chunk["article_number"] = None
+    alcance_chunk["citation_label"] = "Alcance 8. B4 - Funcionarios (TREBEP+)"
+    alcance_chunk["content"] = (
+        "TREBEP (RDL 5/2015): régimen disciplinario, art. 95 faltas y art. 96 sanciones."
+    )
+
+    ok_ev, reason_ev = assess_evidence_quality(
+        [alcance_chunk],
+        query="Según el TREBEP, ¿puede imponerse separación del servicio por falta grave?",
+    )
+    assert ok_ev is False
+    assert "alcance" in reason_ev.lower()
+
+    valid, verified, _, reason_cit = verify_and_enrich_citations(
+        [880],
+        [alcance_chunk],
+        draft_answer="Sí, según el art. 95.2 del TREBEP puede imponerse separación del servicio.",
+    )
+    assert valid is False
+    assert verified == []
+    assert "alcance" in reason_cit.lower()

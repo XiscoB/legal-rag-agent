@@ -18,6 +18,14 @@ def _normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", stripped).strip().lower()
 
 
+def _is_scope_chunk(chunk: dict[str, Any]) -> bool:
+    """Return True if chunk is a syllabus index/scope summary rather than statutory law text."""
+    return (
+        str(chunk.get("unit_type", "")).strip().lower() == "alcance"
+        or str(chunk.get("source_type", "")).strip().lower() == "syllabus_scope"
+    )
+
+
 @dataclass(frozen=True)
 class LawMention:
     """Normalized statute or legal code reference detected in a query or answer."""
@@ -483,13 +491,11 @@ def grade_and_filter_chunks(
     if missing:
         return chunks, missing
 
-    # Keep chunks from the explicitly requested law(s) first; drop unrelated noise laws when we
-    # already have strong coverage (>= 2 matching chunks).
+    # Keep chunks from the explicitly requested law(s) only when matched, preventing
+    # related secondary statutes (e.g. RD 33/1986 when the user asked about TREBEP) from
+    # displacing the requested law in generation.
     matched = [ch for ch in chunks if int(ch["chunk_id"]) in matching_ids]
-    if len(matched) >= 2:
-        return matched, []
-    others = [ch for ch in chunks if int(ch["chunk_id"]) not in matching_ids]
-    return matched + others, []
+    return matched, []
 
 
 def assess_evidence_quality(
@@ -511,8 +517,16 @@ def assess_evidence_quality(
     if not retrieved_chunks:
         return False, "No se encontraron fragmentos en el temario cargado."
 
+    normative_chunks = [ch for ch in retrieved_chunks if not _is_scope_chunk(ch)]
+    if not normative_chunks:
+        return (
+            False,
+            "Solo se recuperaron índices de alcance de temario (`alcance`) sin texto normativo "
+            "vigente que permita responder con rigor jurídico.",
+        )
+
     if query.strip():
-        _, missing_laws = grade_and_filter_chunks(query, retrieved_chunks)
+        _, missing_laws = grade_and_filter_chunks(query, normative_chunks)
         if missing_laws:
             names = ", ".join(m.display_name for m in missing_laws)
             return (
@@ -560,13 +574,15 @@ def _extract_article_numbers(text: str) -> list[str]:
 
 
 def _article_supported_by_chunks(article_key: str, chunks: Sequence[dict[str, Any]]) -> bool:
-    """Check whether `article_key` matches a cited chunk's `article_number` or literal content."""
+    """Check whether `article_key` matches a normative cited chunk's `article_number` or text."""
     target = article_key.strip().lower()
     art_in_text_re = re.compile(
         rf"\bart(?:[íi]culos?|\.)\s*{re.escape(target)}(?:\.\d+)*\b",
         re.IGNORECASE,
     )
     for ch in chunks:
+        if _is_scope_chunk(ch):
+            continue
         ch_art = str(ch.get("article_number", "") or "").strip().lower()
         if ch_art == target:
             return True
@@ -626,6 +642,15 @@ def verify_and_enrich_citations(
         )
 
     cited_chunks = [by_id[cid] for cid in parsed_ids]
+    normative_cited = [ch for ch in cited_chunks if not _is_scope_chunk(ch)]
+    if not normative_cited:
+        return (
+            False,
+            [],
+            [],
+            "Los fragmentos de alcance/índice de temario (`alcance`) no pueden respaldar "
+            "ni validar citas a artículos normativos.",
+        )
 
     # Deterministic cross-check of laws & articles mentioned in the generated answer text
     if draft_answer.strip():
@@ -633,10 +658,10 @@ def verify_and_enrich_citations(
         unmatched_laws = [
             law.display_name
             for law in answer_laws
-            if not any(chunk_matches_law_mention(ch, law) for ch in cited_chunks)
+            if not any(chunk_matches_law_mention(ch, law) for ch in normative_cited)
         ]
         if unmatched_laws:
-            cited_labels = [str(ch.get("citation_label", "")) for ch in cited_chunks]
+            cited_labels = [str(ch.get("citation_label", "")) for ch in normative_cited]
             return (
                 False,
                 [],
@@ -647,7 +672,7 @@ def verify_and_enrich_citations(
 
         answer_articles = _extract_article_numbers(draft_answer)
         unmatched_articles = [
-            art for art in answer_articles if not _article_supported_by_chunks(art, cited_chunks)
+            art for art in answer_articles if not _article_supported_by_chunks(art, normative_cited)
         ]
         if unmatched_articles:
             return (

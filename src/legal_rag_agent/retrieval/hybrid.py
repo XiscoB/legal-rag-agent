@@ -21,6 +21,20 @@ _EXPLICIT_LAW_RE = re.compile(
     r"\b(?:ley(?:\s+org[áa]nica)?|real\s+decreto(?:\s+legislativo)?|rdl?|lo)\s+(\d+/\d{4})\b",
     re.IGNORECASE,
 )
+_ACRONYM_TO_LAW_NUMBER: tuple[tuple[str, str], ...] = (
+    ("TREBEP", "5/2015"),
+    ("EBEP", "5/2015"),
+    ("LPACAP", "39/2015"),
+    ("LPAC", "39/2015"),
+    ("LRJSP", "40/2015"),
+    ("LCSP", "9/2017"),
+    ("LGP", "47/2003"),
+    ("LOPDGDD", "3/2018"),
+    ("LOPD", "3/2018"),
+    ("LTAIBG", "19/2013"),
+    ("RGPD", "2016/679"),
+    ("CE", "CE 1978"),
+)
 
 
 class HybridRetriever:
@@ -53,6 +67,7 @@ class HybridRetriever:
         law_code: str | None = None,
         source_type: SourceType | None = None,
         include_historical: bool = False,
+        exclude_alcance: bool = False,
         rrf_k: int | None = None,
     ) -> list[RetrievalResult]:
         """Run hybrid retrieval filtered by `vigente = TRUE` (unless historical is enabled)."""
@@ -71,6 +86,7 @@ class HybridRetriever:
             law_code=law_code,
             source_type=source_type,
             include_historical=include_historical,
+            exclude_alcance=exclude_alcance,
         )
         where_sql = f"WHERE {' AND '.join(where_clauses)}" if where_clauses else ""
 
@@ -104,11 +120,15 @@ class HybridRetriever:
         law_code: str | None,
         source_type: SourceType | None,
         include_historical: bool,
+        exclude_alcance: bool = False,
     ) -> tuple[list[str], list[Any]]:
         clauses: list[str] = []
         params: list[Any] = []
         if not include_historical:
             clauses.append("d.vigente = TRUE")
+        if exclude_alcance and source_type != "syllabus_scope":
+            clauses.append("c.unit_type <> 'alcance'")
+            clauses.append("d.source_type <> 'syllabus_scope'")
         if block and block.strip():
             clauses.append("%s = ANY(d.blocks)")
             params.append(block.strip())
@@ -173,6 +193,12 @@ class HybridRetriever:
         law_match = _EXPLICIT_LAW_RE.search(query)
         target_article = art_match.group(1).strip().lower() if art_match else None
         target_law_pattern = f"%{law_match.group(1).strip()}%" if law_match else None
+        if target_law_pattern is None:
+            for acronym, law_token in _ACRONYM_TO_LAW_NUMBER:
+                pat = rf"\b{re.escape(acronym)}\b"
+                if re.search(pat, query):
+                    target_law_pattern = f"%{law_token}%"
+                    break
 
         # 1) Strict AND query first (sharp precision for concise queries)
         strict_sql = f"""

@@ -63,6 +63,7 @@ class RetrieverProtocol(Protocol):
         law_code: str | None = None,
         source_type: SourceType | None = None,
         include_historical: bool = False,
+        exclude_alcance: bool = False,
         rrf_k: int | None = None,
     ) -> list[RetrievalResult]: ...
 
@@ -216,6 +217,7 @@ def build_study_agent_graph(
             law_code=law_code,
             source_type=source_type,
             include_historical=include_historical,
+            exclude_alcance=(source_type != "syllabus_scope"),
         )
         chunk_dicts = [r.model_dump() for r in results]
 

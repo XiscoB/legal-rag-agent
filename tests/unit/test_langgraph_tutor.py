@@ -48,6 +48,7 @@ class _StaticRetriever:
     def __init__(self, results: list[RetrievalResult]) -> None:
         self._results = results
         self.queries: list[str] = []
+        self.exclude_alcance_calls: list[bool] = []
 
     def search(
         self,
@@ -58,9 +59,11 @@ class _StaticRetriever:
         law_code: str | None = None,
         source_type: SourceType | None = None,
         include_historical: bool = False,
+        exclude_alcance: bool = False,
         rrf_k: int | None = None,
     ) -> list[RetrievalResult]:
         self.queries.append(query)
+        self.exclude_alcance_calls.append(exclude_alcance)
         if source_type == "syllabus_scope":
             return []
         return list(self._results[: (top_k or 8)])
@@ -141,6 +144,7 @@ def test_grounded_multi_turn_tutor_and_mermaid_export() -> None:
 
     run1 = tutor.ask("¿Plazo recurso de alzada contra acto expreso?", thread_id="t-1", block="B3")
     assert run1.abstained is False
+    assert retriever.exclude_alcance_calls[0] is True
     assert run1.retry_count == 0
     assert len(run1.citations) == 1
     assert run1.citations[0].citation_label == "Ley 39/2015, art. 122"
